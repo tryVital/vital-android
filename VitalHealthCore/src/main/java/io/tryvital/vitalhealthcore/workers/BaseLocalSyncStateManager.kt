@@ -63,21 +63,33 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
         _connectionStatus.value = _computedConnectionStatus
     }
 
-    @OptIn(VitalPrivateApi::class)
     suspend fun getLocalSyncState(
         grantedPermissions: suspend () -> List<String>,
         forceRemoteCheck: Boolean = false,
         onRevalidation: (() -> Unit)? = null,
+    ): LocalSyncState = getLocalSyncState(grantedPermissions, forceRemoteCheck, onRevalidation, null)
+
+    /** Refreshes cached state if the provider's permission-dependent backfill range changed. */
+    @OptIn(VitalPrivateApi::class)
+    suspend fun getLocalSyncState(
+        grantedPermissions: suspend () -> List<String>,
+        forceRemoteCheck: Boolean,
+        onRevalidation: (() -> Unit)?,
+        effectiveBackfillDays: Long?,
     ): LocalSyncState {
+        fun LocalSyncState.canReuse(): Boolean =
+            !forceRemoteCheck && expiresAt > Instant.now() &&
+                (effectiveBackfillDays == null || defaultDaysToBackfill == effectiveBackfillDays)
+
         val state = getPersistedLocalSyncState()
-        if (state != null && !forceRemoteCheck && state.expiresAt > Instant.now()) {
+        if (state != null && state.canReuse()) {
             checkLocalSyncState(state)
             return state
         }
 
         return localSyncStateMutex.withLock {
             val previousState = getPersistedLocalSyncState()
-            if (previousState != null && !forceRemoteCheck && previousState.expiresAt > Instant.now()) {
+            if (previousState != null && previousState.canReuse()) {
                 checkLocalSyncState(previousState)
                 return@withLock previousState
             }
@@ -100,8 +112,10 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
 
             val now = Instant.now()
 
-            val numberOfDaysToBackfill =
-                minOf(preferences.getInt(numberOfDaysToBackfillKey, 30).toLong(), 30)
+            val numberOfDaysToBackfill = effectiveBackfillDays ?: minOf(
+                preferences.getInt(numberOfDaysToBackfillKey, DEFAULT_BACKFILL_DAYS).toLong(),
+                DEFAULT_BACKFILL_DAYS.toLong(),
+            )
             val proposedStart = now.minus(numberOfDaysToBackfill, ChronoUnit.DAYS)
             val backendState = vitalClient.vitalPrivateService.sdkSyncState(
                 VitalClient.checkUserId(),
@@ -116,8 +130,16 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
 
             val newState = LocalSyncState(
                 status = backendState.status,
-                historicalStageAnchor = backendState.requestStartDate ?: previousState?.historicalStageAnchor ?: now,
-                defaultDaysToBackfill = previousState?.defaultDaysToBackfill ?: numberOfDaysToBackfill,
+                historicalStageAnchor = if (effectiveBackfillDays != null && effectiveBackfillDays > DEFAULT_BACKFILL_DAYS) {
+                    // LocalSyncState subtracts the window from its anchor. Represent the
+                    // approved start as an anchor without counting the window twice.
+                    maxOf(proposedStart, backendState.requestStartDate ?: proposedStart)
+                        .plus(numberOfDaysToBackfill, ChronoUnit.DAYS)
+                } else {
+                    backendState.requestStartDate ?: previousState?.historicalStageAnchor ?: now
+                },
+                defaultDaysToBackfill = effectiveBackfillDays ?: previousState?.defaultDaysToBackfill
+                    ?: numberOfDaysToBackfill,
                 ingestionEnd = backendState.requestEndDate,
                 perDeviceActivityTS = backendState.perDeviceActivityTS,
                 expiresAt = now.plusSeconds(backendState.expiresIn),
@@ -152,6 +174,8 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
     }
 
     companion object {
+        private const val DEFAULT_BACKFILL_DAYS = 30
+
         internal val localSyncStateMutex = Mutex(false)
 
         private val moshi: Moshi by lazy {

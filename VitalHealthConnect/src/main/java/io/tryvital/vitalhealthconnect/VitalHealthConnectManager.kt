@@ -275,6 +275,10 @@ class VitalHealthConnectManager private constructor(
      * sync workers as foreground services, with the user-visible notification info returned by
      * your [SyncNotificationBuilder]. This allows the sync process to continue even when the
      * user has switched away from your app.
+     * @param numberOfDaysToBackFill Initial historical lookback. For more than 30 days, declare
+     * `android.permission.health.READ_HEALTH_DATA_HISTORY` in the host app manifest before
+     * requesting read access. The SDK supports up to 365 days when the device supports and the
+     * user grants that permission. Otherwise, the lookback remains capped at 30 days.
      */
     @SuppressLint("ApplySharedPref")
     fun configureHealthConnectClient(

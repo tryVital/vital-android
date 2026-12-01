@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import io.tryvital.client.VitalClient
@@ -175,10 +176,26 @@ class VitalPermissionRequestContract(
 
         val permissionsDeclaredByHostApp = (hostAppPackageInfo.requestedPermissions ?: emptyArray()).toSet()
 
-        // Only request permissions that the host app has declared in their AndroidManifest.xml
+        val readPermissions = manager.readPermissionsToRequestForResources(readResources)
+        val historyPermission = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
+        val configuredDays = manager.sharedPreferences.getInt(
+            UnSecurePrefKeys.numberOfDaysToBackFillKey,
+            DEFAULT_HEALTH_CONNECT_BACKFILL_DAYS,
+        )
+        val historyPermissions = if (
+            readPermissions.isNotEmpty() &&
+            historyPermission in permissionsDeclaredByHostApp &&
+            shouldRequestHealthConnectHistory(configuredDays) {
+                VitalHealthConnectManager.isAvailable(appContext) == ProviderAvailability.Installed &&
+                    manager.healthConnectClientProvider.getHealthConnectClient(appContext).features
+                        .getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY) ==
+                    HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+            }
+        ) setOf(historyPermission) else emptySet()
+
+        // Only request permissions that the host app has declared in its AndroidManifest.xml.
         return permissionsDeclaredByHostApp.intersect(
-            manager.permissionsRequiredToWriteResources(this.writeResources) +
-                manager.readPermissionsToRequestForResources(this.readResources)
+            manager.permissionsRequiredToWriteResources(writeResources) + readPermissions + historyPermissions
         )
     }
 }
