@@ -91,8 +91,8 @@ publishing {
             inceptionYear.set("2023")
             licenses {
                 license {
-                    name.set("GNU Affero General Public License v3.0")
-                    url.set("https://www.gnu.org/licenses/agpl-3.0.html")
+                    name.set("MIT License")
+                    url.set("https://opensource.org/licenses/MIT")
                     distribution.set("repo")
                 }
             }
