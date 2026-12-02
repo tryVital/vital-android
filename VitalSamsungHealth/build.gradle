@@ -106,7 +106,7 @@ publishing {
         release(MavenPublication) {
             groupId = 'io.tryvital'
             artifactId = 'vital-samsung-health'
-            version = '5.0.6'
+            version = '5.1.0'
 
             pom {
                 packaging = 'aar'
