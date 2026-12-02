@@ -6,19 +6,23 @@ import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.JsonWriter
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.adapter
 import io.tryvital.client.utils.InstantJsonAdapter
 import io.tryvital.client.utils.VitalLogger
 import java.io.File
 import java.io.FileNotFoundException
+import java.lang.reflect.Type
 import java.time.Instant
 
-@OptIn(ExperimentalStdlibApi::class)
 class VitalGistStorage(private val applicationDataDir: File) {
-    inline fun <reified Value> get(key: VitalGistStorageKey<Value>): Value? {
+    // NOTE: Adapters are resolved via the Java [Type] carried by the key, instead of the reified
+    // `Moshi.adapter<T>()` extension. The latter uses `typeOf<T>()`, which bootstraps the whole
+    // kotlin-reflect runtime when kotlin-reflect is on the host app classpath — this has been
+    // observed to cause ANRs during app cold start.
+
+    fun <Value> get(key: VitalGistStorageKey<Value>): Value? {
         try {
             val file = atomicFile(key)
-            return moshi.adapter<Value>().fromJson(file.readFully().decodeToString())
+            return moshi.adapter<Value>(key.type).fromJson(file.readFully().decodeToString())
         } catch (exc: FileNotFoundException) {
             return null
         } catch (exc: Throwable) {
@@ -27,9 +31,9 @@ class VitalGistStorage(private val applicationDataDir: File) {
         }
     }
 
-    inline fun <reified Value> set(newValue: Value?, key: VitalGistStorageKey<Value>) {
+    fun <Value> set(newValue: Value?, key: VitalGistStorageKey<Value>) {
         val file = atomicFile(key)
-        val json = moshi.adapter<Value>().toJson(newValue)
+        val json = moshi.adapter<Value>(key.type).toJson(newValue)
 
         val out = file.startWrite()
         try {
@@ -42,8 +46,7 @@ class VitalGistStorage(private val applicationDataDir: File) {
         }
     }
 
-    @PublishedApi
-    internal fun atomicFile(key: VitalGistStorageKey<*>) = AtomicFile(
+    private fun atomicFile(key: VitalGistStorageKey<*>) = AtomicFile(
         File(applicationDataDir, "vital_mobile_sdk/${key.key}.json")
     )
 
@@ -86,5 +89,6 @@ inline fun <reified Enum: RawIntRepresentable> IntEnumAdapter(
 }
 
 open class VitalGistStorageKey<Value>(
-    val key: String
+    val key: String,
+    val type: Type,
 )

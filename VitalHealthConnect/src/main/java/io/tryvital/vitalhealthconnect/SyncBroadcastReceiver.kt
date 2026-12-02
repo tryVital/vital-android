@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.Intent.ACTION_BOOT_COMPLETED
 import android.os.Build
 import io.tryvital.client.utils.VitalLogger
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import io.tryvital.vitalhealthcore.model.ProviderAvailability
 import io.tryvital.vitalhealthconnect.workers.SyncOnExactAlarmService
 
@@ -16,14 +18,31 @@ private val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
 
 class SyncBroadcastReceiver: BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        when (val action = intent.action) {
+        val action = intent.action
+        val handler: (Context) -> Unit = when (action) {
             ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED, ACTION_BOOT_COMPLETED, ACTION_QUICKBOOT_POWERON -> {
-                exactAlarmPermissionStateChanged(context, action)
+                { exactAlarmPermissionStateChanged(it, action) }
             }
-            ACTION_SYNC_DATA -> {
-                exactAlarmFired(context)
+            ACTION_SYNC_DATA -> ::exactAlarmFired
+            else -> return
+        }
+
+        // These broadcasts often arrive when the app process is cold started for them.
+        // SDK initialization, provider availability checks and exact alarm (re)scheduling all
+        // involve disk I/O and Binder calls. Doing them on the main thread has been observed to
+        // cause ANRs. So we move them to a background thread, and keep the broadcast alive
+        // through `goAsync()` until the work is done.
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+
+        executor.execute {
+            try {
+                handler(appContext)
+            } catch (exc: Throwable) {
+                VitalLogger.getOrCreate().exception(exc) { "BgSync: failed to handle $action" }
+            } finally {
+                pendingResult.finish()
             }
-            else -> {}
         }
     }
 
@@ -88,5 +107,10 @@ class SyncBroadcastReceiver: BroadcastReceiver() {
             // Rethrow the exception
             throw exc
         }
+    }
+
+    companion object {
+        // Single thread, so that broadcasts are still handled one at a time, in order.
+        private val executor: Executor by lazy { Executors.newSingleThreadExecutor() }
     }
 }

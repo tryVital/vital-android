@@ -4,7 +4,6 @@ package io.tryvital.vitalhealthcore.syncProgress
 
 import android.content.Context
 import android.os.Build
-import com.squareup.moshi.adapter
 import io.tryvital.client.VitalClient
 import io.tryvital.client.services.VitalPrivateApi
 import io.tryvital.client.services.data.ManualProviderSlug
@@ -65,7 +64,7 @@ class SyncProgressReporter(
 
         try {
             val report = SyncProgressReport(progress, captureDeviceInfo(context))
-            val reportBody = VitalGistStorage.moshi.adapter<SyncProgressReport>().toJson(report)
+            val reportBody = VitalGistStorage.moshi.adapter(SyncProgressReport::class.java).toJson(report)
                 .toRequestBody("application/json".toMediaTypeOrNull())
             client.vitalPrivateService.reportSyncProgress(userId, providerSlug, reportBody)
         } catch (t: Throwable) {

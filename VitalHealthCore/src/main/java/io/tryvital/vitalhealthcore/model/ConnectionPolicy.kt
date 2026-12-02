@@ -12,6 +12,8 @@ enum class ConnectionPolicy {
     Explicit;
 
     companion object {
-        val adapter = moshi.adapter(ConnectionPolicy::class.java)
+        // Lazy: building Moshi in the enum's static initializer puts Moshi setup on the
+        // main thread during app cold start, as soon as the enum is first touched.
+        val adapter by lazy { moshi.adapter(ConnectionPolicy::class.java) }
     }
 }
