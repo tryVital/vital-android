@@ -13,7 +13,7 @@ import java.io.FileNotFoundException
 import java.lang.reflect.Type
 import java.time.Instant
 
-class VitalGistStorage(private val applicationDataDir: File) {
+internal class VitalGistStorage(private val applicationDataDir: File) {
     // NOTE: Adapters are resolved via the Java [Type] carried by the key, instead of the reified
     // `Moshi.adapter<T>()` extension. The latter uses `typeOf<T>()`, which bootstraps the whole
     // kotlin-reflect runtime when kotlin-reflect is on the host app classpath — this has been
@@ -78,7 +78,7 @@ interface RawIntRepresentable {
     val rawValue: Int
 }
 
-inline fun <reified Enum: RawIntRepresentable> IntEnumAdapter(
+internal inline fun <reified Enum: RawIntRepresentable> IntEnumAdapter(
     crossinline create: (Int) -> Enum
 ): JsonAdapter<Enum> = object: JsonAdapter<Enum>() {
     override fun fromJson(reader: JsonReader): Enum = create(reader.nextInt())
@@ -88,7 +88,7 @@ inline fun <reified Enum: RawIntRepresentable> IntEnumAdapter(
     }
 }
 
-open class VitalGistStorageKey<Value>(
+internal open class VitalGistStorageKey<Value>(
     val key: String,
     val type: Type,
 )
