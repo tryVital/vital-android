@@ -9,7 +9,7 @@ import org.gradle.api.tasks.compile.JavaCompile
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 group = "io.tryvital"
-version = "5.0.6"
+version = "5.1.0"
 
 repositories {
     gradlePluginPortal()
@@ -75,7 +75,7 @@ publishing {
             artifactId = "shealth-plugins"
         }
 
-        version = "5.0.6"
+        version = "5.1.0"
 
         pom {
             name.set(
@@ -91,8 +91,8 @@ publishing {
             inceptionYear.set("2023")
             licenses {
                 license {
-                    name.set("GNU Affero General Public License v3.0")
-                    url.set("https://www.gnu.org/licenses/agpl-3.0.html")
+                    name.set("MIT License")
+                    url.set("https://opensource.org/licenses/MIT")
                     distribution.set("repo")
                 }
             }

@@ -57,12 +57,7 @@ class SyncBroadcastReceiver: BroadcastReceiver() {
             return VitalLogger.getOrCreate().info { "BgSync: SamsungHealth gone" }
         }
 
-        if (!manager.isBackgroundSyncEnabled) {
-            VitalLogger.getOrCreate().info { "BgSync: scheduling skipped; backgroundSync is disabled" }
-            return
-        }
-
-        manager.scheduleNextExactAlarm(force = true)
+        manager.scheduleNextExactAlarmIfEnabled(force = true)
     }
 
     private fun exactAlarmFired(context: Context) {
@@ -76,11 +71,11 @@ class SyncBroadcastReceiver: BroadcastReceiver() {
             return VitalLogger.getOrCreate().info { "BgSync: SamsungHealth gone" }
         }
 
-        if (!manager.isBackgroundSyncEnabled) {
-            return VitalLogger.getOrCreate().info { "BgSync: skipped launch - backgroundSync is disabled" }
+        // The enabled check happens atomically with the rescheduling, so that a concurrent
+        // `disableBackgroundSync()` cannot leave a stray alarm behind.
+        if (!manager.scheduleNextExactAlarmIfEnabled(force = true)) {
+            return VitalLogger.getOrCreate().info { "BgSync: skipped launch - backgroundSync is disabled or paused" }
         }
-
-        manager.scheduleNextExactAlarm(force = true)
 
         // By platform contract, we MUST call Context.startForegroundService.
         // But we cannot enqueue WorkManager foreground work through Context.startForegroundService.
@@ -104,7 +99,7 @@ class SyncBroadcastReceiver: BroadcastReceiver() {
                 return
             }
 
-            // Rethrow the exception
+            // Rethrow the exception. It is logged by the executor task in `onReceive`.
             throw exc
         }
     }

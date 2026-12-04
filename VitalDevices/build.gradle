@@ -66,7 +66,7 @@ publishing {
         release(MavenPublication) {
             groupId = 'io.tryvital'
             artifactId = 'vital-devices'
-            version = '5.0.6'
+            version = '5.1.0'
 
             pom {
                 packaging = 'aar'
@@ -76,8 +76,8 @@ publishing {
                 inceptionYear = '2023'
                 licenses {
                     license {
-                        name = 'GNU Affero General Public License v3.0'
-                        url = 'https://www.gnu.org/licenses/agpl-3.0.html'
+                        name = 'Adept Labs Enterprise Edition (EE) License'
+                        url = 'https://github.com/tryVital/vital-android/blob/main/VitalDevices/LICENSE'
                         distribution = 'repo'
                     }
                 }

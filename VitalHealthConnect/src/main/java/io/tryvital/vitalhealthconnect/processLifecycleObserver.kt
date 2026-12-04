@@ -28,8 +28,8 @@ internal fun processLifecycleObserver(
             return
         }
 
-        if (isSignedIn && manager.isBackgroundSyncEnabled) {
-            manager.scheduleNextExactAlarm(force = false)
+        if (isSignedIn) {
+            manager.scheduleNextExactAlarmIfEnabled(force = false)
         }
 
         source.lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {

@@ -126,7 +126,7 @@ class VitalClient internal constructor(context: Context) {
     }
 
     companion object {
-        const val sdkVersion = "5.0.6"
+        const val sdkVersion = "5.1.0"
 
         private var sharedInstance: VitalClient? = null
         private val identifyMutex = Mutex()

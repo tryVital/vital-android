@@ -150,6 +150,8 @@ internal class ResourceSyncStarter(appContext: Context, workerParams: WorkerPara
 
         val prioritizedResources = input.resources.sortedBy { it.wrapped.priority }
 
+        val finishedResources = mutableSetOf<RemappedVitalResource>()
+
         val completed = withTimeoutOrNull(syncDeadline()) {
             for (resource in prioritizedResources) {
                 val input = ResourceSyncWorkerInput(
@@ -192,14 +194,28 @@ internal class ResourceSyncStarter(appContext: Context, workerParams: WorkerPara
                     // enqueue & cancellation) need not occupy the main thread, which has been
                     // observed to contribute to ANRs.
                     .collect {}
+
+                finishedResources += resource
             }
         }
 
         if (completed == null) {
-            // Do not mark auto sync success, so that the next auto sync trigger will not be
-            // throttled, and can continue from where we left off.
-            logger.logI("ResourceSyncStarter ends: deadline reached")
-            return Result.success()
+            // Do not mark auto sync success, so that the next auto sync trigger is not throttled.
+            //
+            // Report the resources we did not get to finish, so that the status observation
+            // does not report the sync as having completed.
+            val unfinished = prioritizedResources.filterNot { it in finishedResources }
+            logger.logI("ResourceSyncStarter ends: deadline reached; unfinished = $unfinished")
+
+            return Result.success(
+                Data.Builder()
+                    .putBoolean(ResourceSyncStarterOutput.DEADLINE_REACHED, true)
+                    .putStringArray(
+                        ResourceSyncStarterOutput.UNFINISHED_RESOURCES,
+                        unfinished.map { it.wrapped.name }.toTypedArray(),
+                    )
+                    .build()
+            )
         }
 
         logger.logI("ResourceSyncStarter ends")
@@ -221,4 +237,12 @@ private fun syncDeadline(): Duration = if (Build.VERSION.SDK_INT >= Build.VERSIO
     150.seconds
 } else {
     Duration.INFINITE
+}
+
+internal object ResourceSyncStarterOutput {
+    /** Boolean. Whether the sync was cut short by [syncDeadline]. */
+    const val DEADLINE_REACHED = "deadlineReached"
+
+    /** String array of [io.tryvital.vitalhealthcore.model.VitalResource] names. */
+    const val UNFINISHED_RESOURCES = "unfinishedResources"
 }

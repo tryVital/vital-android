@@ -15,7 +15,7 @@ repositories {
 Then include our Android SDK artifacts as dependencies of your modules as needed:
 
 ```groovy
-def vital_version = '5.0.6'
+def vital_version = '5.1.0'
 
 implementation 'io.tryvital:vital-client:$vital_version'
 implementation 'io.tryvital:vital-health-connect:$vital_version'
@@ -33,4 +33,4 @@ implementation 'io.tryvital:vital-devices:$vital_version'
 
 ## License
 
-vital-android is available under the AGPLv3 license. See the LICENSE file for more info. VitalDevices is under the `Adept Labs Enterprise Edition (EE) license (the “EE License”)`. Please refer to its license inside its folder.
+vital-android is available under the MIT license. See the LICENSE file for more info. VitalDevices is under the `Adept Labs Enterprise Edition (EE) license (the “EE License”)`. Please refer to its license inside its folder.

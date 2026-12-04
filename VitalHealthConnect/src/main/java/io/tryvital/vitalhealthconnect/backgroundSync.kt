@@ -169,28 +169,42 @@ fun VitalHealthConnectManager.enableBackgroundSyncContract() = object: ActivityR
     override fun parseResult(resultCode: Int, intent: Intent?): Boolean {
         VitalLogger.getOrCreate().info { "BgSync: permission request result: $resultCode" }
 
-        // Settings can return RESULT_CANCELED even when the user granted access.
-        return context.hasExactAlarmPermission() && enableBackgroundSync()
+        // Settings can return RESULT_CANCELED even when the user granted access. So we re-read
+        // the current permission state instead of relying on the result code.
+        if (context.hasExactAlarmPermission()) {
+            return enableBackgroundSync()
+        }
+
+        // The user returned without granting access. Clear any earlier opt-in, so that the stored
+        // state matches the `false` we report. Otherwise, a later grant (for any reason) would
+        // silently resume background sync that the host app was told is not enabled.
+        disableBackgroundSync()
+        return false
     }
 }
 
 fun VitalHealthConnectManager.disableBackgroundSync() {
     check(Looper.getMainLooper().isCurrentThread)
 
-    cancelPendingAlarm()
+    // The alarm cancellation and the flag update must be atomic with respect to
+    // [scheduleNextExactAlarmIfEnabled], so that it cannot reschedule after we have disabled.
+    synchronized(exactAlarmLock) {
+        cancelPendingAlarmLocked()
 
-    sharedPreferences.edit()
-        .putLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
-        .remove(UnSecurePrefKeys.scheduledAlarmIntervalKey)
-        .putBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
-        .apply()
+        sharedPreferences.edit()
+            .putLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
+            .remove(UnSecurePrefKeys.scheduledAlarmIntervalKey)
+            .putBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
+            .apply()
+    }
 
     VitalLogger.getOrCreate().info { "BgSync: disabled" }
 }
 
 /**
- * Serializes exact alarm (re)scheduling, which can happen on the main thread (process lifecycle,
- * public APIs) as well as on a background thread ([SyncBroadcastReceiver]).
+ * Serializes exact alarm (re)scheduling and the background sync enabled flag, which are accessed
+ * on the main thread (process lifecycle, public APIs) as well as on a background thread
+ * ([SyncBroadcastReceiver]).
  */
 private val exactAlarmLock = Any()
 
@@ -215,8 +229,8 @@ private fun VitalHealthConnectManager.cancelPendingAlarmLocked() {
  * This is private. Customers should all use [enableBackgroundSyncContract], which has integrated
  * permission handling.
  */
-private fun VitalHealthConnectManager.enableBackgroundSync(): Boolean {
-    return scheduleNextExactAlarm(force = false).also { success ->
+private fun VitalHealthConnectManager.enableBackgroundSync(): Boolean = synchronized(exactAlarmLock) {
+    scheduleNextExactAlarmLocked(force = false).also { success ->
         sharedPreferences.edit()
             .putBoolean(UnSecurePrefKeys.useExactAlarmKey, success)
             .apply()
@@ -228,15 +242,23 @@ private fun VitalHealthConnectManager.enableBackgroundSync(): Boolean {
  * stored, or historical stage completed). Thread-safe; runs on the caller's thread.
  */
 internal fun VitalHealthConnectManager.reevaluateBackgroundSyncAlarm() {
-    if (isBackgroundSyncEnabled) {
-        scheduleNextExactAlarm(force = false)
-    }
+    scheduleNextExactAlarmIfEnabled(force = false)
 }
 
 /**
+ * (Re)schedule the next exact alarm, but only if background sync is enabled. The check and the
+ * scheduling happen atomically with respect to [disableBackgroundSync].
+ *
  * Thread-safe. Can be called from any thread.
+ *
+ * @return `true` if background sync is enabled and the alarm is scheduled.
  */
-internal fun VitalHealthConnectManager.scheduleNextExactAlarm(force: Boolean): Boolean = synchronized(exactAlarmLock) {
+internal fun VitalHealthConnectManager.scheduleNextExactAlarmIfEnabled(force: Boolean): Boolean = synchronized(exactAlarmLock) {
+    if (!isBackgroundSyncEnabled) {
+        VitalLogger.getOrCreate().info { "BgSync: scheduling skipped; background sync is disabled" }
+        return@synchronized false
+    }
+
     scheduleNextExactAlarmLocked(force)
 }
 
