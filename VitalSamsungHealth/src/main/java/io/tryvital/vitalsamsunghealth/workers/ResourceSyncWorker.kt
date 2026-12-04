@@ -314,17 +314,20 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
      * so they are not held back by the historical stage. The sync state is left untouched; the
      * historical stage later covers the same range, and the backend deduplicates.
      *
-     * The range is `[max(historical start, end - 7 days, last catch-up end), end)`: anchored to
-     * the end (i.e. now), not to the historical stage anchor, which can lie weeks back. The
-     * watermark keeps repeated syncs from re-uploading the same days while history is pending.
+     * The range is `[max(historical start, end - 7 days, last catch-up end - 1 day), end)` with
+     * `end` clamped to now: anchored to now, not to the historical stage anchor, which can lie
+     * weeks back. The watermark keeps repeated syncs from re-uploading the same days while history
+     * is pending; the 1-day overlap picks up data written late with past timestamps (e.g. a
+     * wearable syncing to the phone hours later).
      */
     private suspend fun dailyLaneCatchUp(
         instruction: SyncInstruction.DoHistorical,
         timeZone: TimeZone,
         processorOptions: ProcessorOptions,
     ) {
-        val end = instruction.end
-        val watermarkKey = "${input.resource.wrapped.syncStateKey}.dailyLaneEnd"
+        // The ingestion end from the backend is the end of a day, i.e. possibly in the future.
+        val end = minOf(instruction.end, Instant.now())
+        val watermarkKey = input.resource.wrapped.dailyLaneWatermarkKey
         val watermark = sharedPreferences.getLong(watermarkKey, -1)
             .takeIf { it >= 0 }
             ?.let(Instant::ofEpochMilli)
@@ -332,7 +335,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         val start = listOfNotNull(
             instruction.start,
             end.minus(SyncLane.DAILY_LANE_LOOKBACK_DAYS, ChronoUnit.DAYS),
-            watermark,
+            watermark?.minus(SyncLane.DAILY_LANE_OVERLAP_DAYS, ChronoUnit.DAYS),
         ).max()
 
         if (!start.isBefore(end)) {
@@ -667,6 +670,8 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
 
         sharedPreferences.edit()
             .putJson<ResourceSyncState>(input.resource.wrapped.syncStateKey, newState)
+            // The daily-lane catch-up only applies while the historical stage is pending.
+            .remove(input.resource.wrapped.dailyLaneWatermarkKey)
             .apply()
 
         vitalLogger.info { "${input.resource}: updated to $newState" }
@@ -692,6 +697,7 @@ internal inline fun <reified T : Any> SharedPreferences.Editor.putJson(
 }
 
 internal val VitalResource.syncStateKey get() = UnSecurePrefKeys.syncStateKey(this)
+internal val VitalResource.dailyLaneWatermarkKey get() = "${UnSecurePrefKeys.syncStateKey(this)}.dailyLaneEnd"
 
 /** Whether [resource] has not yet completed its historical stage. */
 internal fun SharedPreferences.isHistoricalStagePending(resource: RemappedVitalResource): Boolean =

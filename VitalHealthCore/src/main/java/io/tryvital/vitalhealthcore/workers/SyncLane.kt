@@ -17,5 +17,8 @@ enum class SyncLane {
     companion object {
         /** The daily lane's look-back while the historical stage is pending. */
         const val DAILY_LANE_LOOKBACK_DAYS = 7L
+
+        /** How far the daily lane re-reads before its last catch-up end, for late-written data. */
+        const val DAILY_LANE_OVERLAP_DAYS = 1L
     }
 }
