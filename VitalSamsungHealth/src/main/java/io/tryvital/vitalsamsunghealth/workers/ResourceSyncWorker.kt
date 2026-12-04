@@ -158,7 +158,12 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
     private val vitalLogger = VitalLogger.getOrCreate()
 
     private val syncID by lazy {
-        SyncProgress.SyncID(resource = input.resource.wrapped, tags = input.tags.toSet())
+        SyncProgress.SyncID(
+            resource = input.resource.wrapped,
+            tags = input.tags.toSet() + listOfNotNull(
+                SyncProgress.SyncContextTag.historicalStage.takeIf { input.lane == SyncLane.Historical }
+            ),
+        )
     }
 
     override suspend fun doWork(): Result {
@@ -366,9 +371,14 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             )
         }
 
-        sharedPreferences.edit()
-            .putLong(watermarkKey, end.toEpochMilli())
-            .apply()
+        synchronized(SyncLane.stateLock) {
+            // The historical lane may have finished meanwhile. The watermark must not outlive it.
+            if (sharedPreferences.isHistoricalStagePending(input.resource)) {
+                sharedPreferences.edit()
+                    .putLong(watermarkKey, end.toEpochMilli())
+                    .apply()
+            }
+        }
     }
 
     /**
@@ -668,11 +678,13 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             lastChangeSync = lastChangeSync,
         )
 
-        sharedPreferences.edit()
-            .putJson<ResourceSyncState>(input.resource.wrapped.syncStateKey, newState)
-            // The daily-lane catch-up only applies while the historical stage is pending.
-            .remove(input.resource.wrapped.dailyLaneWatermarkKey)
-            .apply()
+        synchronized(SyncLane.stateLock) {
+            sharedPreferences.edit()
+                .putJson<ResourceSyncState>(input.resource.wrapped.syncStateKey, newState)
+                // The daily-lane catch-up only applies while the historical stage is pending.
+                .remove(input.resource.wrapped.dailyLaneWatermarkKey)
+                .apply()
+        }
 
         vitalLogger.info { "${input.resource}: updated to $newState" }
     }
