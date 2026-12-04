@@ -19,7 +19,19 @@ data class SummaryPayload<T>(
     @Json(name = "time_zone")
     val timeZoneId: String?,
     @Json(name = "data")
-    val data: T
+    val data: T,
+    /**
+     * Whether this is the last chunk of a chunked upload. The backend emits stage completion
+     * events (e.g., `historical.data.*.created`) only upon the final chunk.
+     */
+    @Json(name = "is_final_chunk")
+    val isFinalChunk: Boolean = true,
+    /** The tracked historical pull this upload belongs to. Omitted when null. */
+    @Json(name = "historical_pull_id")
+    val historicalPullId: String? = null,
+    /** Only on the final historical chunk of a tracked pull. Omitted when null. */
+    @Json(name = "skipped_windows")
+    val skippedWindows: List<SDKSkippedWindow>? = null,
 )
 
 // @VitalPrivateApi

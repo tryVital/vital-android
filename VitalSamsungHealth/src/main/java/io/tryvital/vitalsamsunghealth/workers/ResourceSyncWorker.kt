@@ -17,7 +17,12 @@ import com.samsung.android.sdk.health.data.request.DataType
 import com.samsung.android.sdk.health.data.request.InstantTimeFilter
 import com.samsung.android.sdk.health.data.response.DataResponse
 import io.tryvital.client.VitalClient
+import io.tryvital.vitalhealthcore.workers.HistoricalFailureOutcome
+import io.tryvital.vitalhealthcore.workers.HistoricalPull
+import io.tryvital.vitalhealthcore.model.backfillType
+import io.tryvital.vitalhealthcore.records.UploadFailure
 import io.tryvital.client.services.data.DataStage
+import io.tryvital.client.services.data.UploadChunkInfo
 import io.tryvital.client.utils.InstantJsonAdapter
 import io.tryvital.client.utils.VitalLogger
 import io.tryvital.vitalsamsunghealth.UnSecurePrefKeys
@@ -288,20 +293,86 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         return instruction to localSyncState
     }
 
+    /**
+     * The historical stage, tracked as an SDK historical pull when the backend supports it
+     * (see [HistoricalPullTracker]).
+     */
     private suspend fun historicalBackfill(
         state: SyncInstruction.DoHistorical,
         timeZone: TimeZone,
         processorOptions: ProcessorOptions,
     ) {
+        val type = input.resource.wrapped.backfillType
+        val tracker = manager.historicalPullTracker
+        val pull = tracker.begin(type, state.start, state.end)
+
+        if (pull.closePending) {
+            return closeSkippedHistoricalStage(pull, state.end, timeZone)
+        }
+
         val changeTimeAnchor = if (useRecordChangesForIncrementalBackfill) Instant.now() else null
-        genericBackfill(
-            stage = DataStage.Historical,
-            start = state.start,
-            end = state.end,
-            lastChangeSync = changeTimeAnchor,
-            timeZone = timeZone,
-            processorOptions = processorOptions,
-        )
+
+        try {
+            genericBackfill(
+                stage = DataStage.Historical,
+                start = state.start,
+                end = state.end,
+                lastChangeSync = changeTimeAnchor,
+                timeZone = timeZone,
+                processorOptions = processorOptions,
+                chunk = tracker.chunkInfo(pull, isFinalChunk = true),
+                // The pull range is frozen at registration, and must be reported consistently.
+                reportedRange = pull.rangeStart to pull.rangeEnd,
+            )
+            tracker.complete(type)
+
+        } catch (exc: CancellationException) {
+            // e.g. the shortService FGS deadline. Never counted as a failure.
+            throw exc
+
+        } catch (exc: Throwable) {
+            when (val outcome = tracker.recordFailure(type, pull, exc)) {
+                HistoricalFailureOutcome.Skip -> {
+                    vitalLogger.info { "${input.resource}: historical stage skipped: $exc" }
+                    closeSkippedHistoricalStage(tracker.begin(type, pull.rangeStart, pull.rangeEnd), state.end, timeZone)
+                }
+                else -> {
+                    vitalLogger.info { "${input.resource}: historical stage failed ($outcome)" }
+                    throw exc
+                }
+            }
+        }
+    }
+
+    /**
+     * Close a skipped historical window: an empty final upload carrying the skipped windows,
+     * then move on to the incremental stage from [end]. If the upload fails, only this upload is
+     * retried on the next sync, never the read.
+     */
+    private suspend fun closeSkippedHistoricalStage(pull: HistoricalPull, end: Instant, timeZone: TimeZone) {
+        val type = input.resource.wrapped.backfillType
+        val tracker = manager.historicalPullTracker
+        val changeTimeAnchor = if (useRecordChangesForIncrementalBackfill) Instant.now() else null
+
+        try {
+            uploadResources(
+                emptyResourceData(input.resource),
+                uploader = recordUploader,
+                stage = DataStage.Historical,
+                start = pull.rangeStart,
+                end = pull.rangeEnd,
+                timeZoneId = timeZone.id,
+                userId = VitalClient.checkUserId(),
+                chunk = tracker.closeChunkInfo(pull),
+            )
+        } catch (exc: UploadFailure) {
+            // A coded 409 means the pull is gone; drop the close. Otherwise retry later.
+            if (exc.statusCode != 409) throw exc
+            vitalLogger.info { "${input.resource}: dropped historical close: ${exc.errorType}" }
+        }
+
+        tracker.complete(type)
+        setIncremental(lastRecordSync = end, lastChangeSync = changeTimeAnchor)
     }
 
     private suspend fun incrementalBackfill(
@@ -408,12 +479,14 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         lastChangeSync: Instant?,
         timeZone: TimeZone,
         processorOptions: ProcessorOptions,
+        chunk: UploadChunkInfo = UploadChunkInfo.Final,
+        reportedRange: Pair<Instant, Instant>? = null,
     ) {
         val userId = VitalClient.checkUserId()
 
         val (stageStart, stageEnd) = when (stage) {
             // Historical stage must pass the same start ..< end throughout all the chunks.
-            DataStage.Historical -> Pair(start, end)
+            DataStage.Historical -> reportedRange ?: Pair(start, end)
             DataStage.Daily -> Pair(null, null)
         }
 
@@ -448,6 +521,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
                 end = stageEnd,
                 timeZoneId = timeZone.id,
                 userId = userId,
+                chunk = chunk,
             )
         }
 
