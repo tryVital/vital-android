@@ -1,6 +1,7 @@
 package io.tryvital.vitalhealthconnect.workers
 
 import android.content.Context
+import android.os.Build
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.asFlow
@@ -26,13 +27,14 @@ import io.tryvital.vitalhealthcore.model.VitalResource
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncContextTag
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
 import kotlin.random.Random
 
@@ -148,44 +150,56 @@ internal class ResourceSyncStarter(appContext: Context, workerParams: WorkerPara
 
         val prioritizedResources = input.resources.sortedBy { it.wrapped.priority }
 
-        for (resource in prioritizedResources) {
-            val input = ResourceSyncWorkerInput(
-                resource = resource,
-                tags = input.tags,
-            )
+        val completed = withTimeoutOrNull(syncDeadline()) {
+            for (resource in prioritizedResources) {
+                val input = ResourceSyncWorkerInput(
+                    resource = resource,
+                    tags = input.tags,
+                )
 
-            val workRequest = OneTimeWorkRequestBuilder<ResourceSyncWorker>()
-                .setInputData(input.toData())
-                .addTag(resource.wrapped.name)
-                .build()
+                val workRequest = OneTimeWorkRequestBuilder<ResourceSyncWorker>()
+                    .setInputData(input.toData())
+                    .addTag(resource.wrapped.name)
+                    .build()
 
-            val workManager = WorkManager.getInstance(applicationContext)
-            val workName = WorkNames.resourceSyncWorker(resource)
-            val work = workManager.beginUniqueWork(
-                workName,
-                ExistingWorkPolicy.REPLACE,
-                workRequest
-            )
+                val workManager = WorkManager.getInstance(applicationContext)
+                val workName = WorkNames.resourceSyncWorker(resource)
+                val work = workManager.beginUniqueWork(
+                    workName,
+                    ExistingWorkPolicy.REPLACE,
+                    workRequest
+                )
 
-            work.workInfosLiveData.asFlow()
-                .mapNotNull { workInfos -> workInfos.firstOrNull { it.id == workRequest.id } }
-                .transformWhile { info ->
-                    emit(info)
-                    return@transformWhile when (info.state) {
-                        // Work is running; continue the observation
-                        WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> true
-                        // Work has ended; stop the observation
-                        WorkInfo.State.SUCCEEDED, WorkInfo.State.CANCELLED, WorkInfo.State.FAILED -> false
+                work.workInfosLiveData.asFlow()
+                    .mapNotNull { workInfos -> workInfos.firstOrNull { it.id == workRequest.id } }
+                    .transformWhile { info ->
+                        emit(info)
+                        return@transformWhile when (info.state) {
+                            // Work is running; continue the observation
+                            WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> true
+                            // Work has ended; stop the observation
+                            WorkInfo.State.SUCCEEDED, WorkInfo.State.CANCELLED, WorkInfo.State.FAILED -> false
+                        }
                     }
-                }
-                .onStart { work.enqueue() }
-                .onCompletion {
-                    if (it is CancellationException) {
-                        workManager.cancelUniqueWork(workName)
+                    .onStart { work.enqueue() }
+                    .onCompletion {
+                        if (it is CancellationException) {
+                            workManager.cancelUniqueWork(workName)
+                        }
                     }
-                }
-                .flowOn(Dispatchers.Main)
-                .collect {}
+                    // NOTE: No `flowOn(Dispatchers.Main)`. `LiveData.asFlow()` already registers its
+                    // observer on the main thread by itself. Everything else here (incl. the work
+                    // enqueue & cancellation) need not occupy the main thread, which has been
+                    // observed to contribute to ANRs.
+                    .collect {}
+            }
+        }
+
+        if (completed == null) {
+            // Do not mark auto sync success, so that the next auto sync trigger will not be
+            // throttled, and can continue from where we left off.
+            logger.logI("ResourceSyncStarter ends: deadline reached")
+            return Result.success()
         }
 
         logger.logI("ResourceSyncStarter ends")
@@ -193,4 +207,18 @@ internal class ResourceSyncStarter(appContext: Context, workerParams: WorkerPara
 
         return Result.success()
     }
+}
+
+/**
+ * Android 14+: [ResourceSyncStarter] always runs under a `shortService` foreground service.
+ * Either WorkManager's own FGS (via [CoroutineWorker.setForeground]), or [SyncOnExactAlarmService].
+ *
+ * A shortService FGS has a ~3 minute time limit, after which the OS raises an ANR if the service
+ * has not stopped. So we stop the sync voluntarily ahead of the limit. Any remaining work resumes
+ * on the next sync trigger.
+ */
+private fun syncDeadline(): Duration = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+    150.seconds
+} else {
+    Duration.INFINITE
 }

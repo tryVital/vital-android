@@ -2,7 +2,6 @@ package io.tryvital.vitalhealthcore.workers
 
 import android.content.SharedPreferences
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.adapter
 import io.tryvital.client.VitalClient
 import io.tryvital.client.createConnectedSourceIfNotExist
 import io.tryvital.client.services.VitalPrivateApi
@@ -35,10 +34,11 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
     private val onRemoteStateStored: (() -> Unit)? = null,
 ) : LocalSyncStateProvider {
 
-    override fun getPersistedLocalSyncState(): LocalSyncState? = preferences.getJson(localSyncStateKey)
+    override fun getPersistedLocalSyncState(): LocalSyncState? =
+        preferences.getJson(localSyncStateKey, LocalSyncState::class.java)
 
     val connectionPolicy: ConnectionPolicy
-        get() = preferences.getJson(connectionPolicyKey) ?: ConnectionPolicy.AutoConnect
+        get() = preferences.getJson(connectionPolicyKey, ConnectionPolicy::class.java) ?: ConnectionPolicy.AutoConnect
 
     fun setConnectionPolicy(policy: ConnectionPolicy) {
         preferences.edit()
@@ -59,7 +59,12 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
     private val _computedConnectionStatus: ConnectionStatus
         get() = statusMapper(connectionPolicy, getPersistedLocalSyncState()?.status)
 
-    private val _connectionStatus: MutableStateFlow<ConnectionStatus> = MutableStateFlow(_computedConnectionStatus)
+    // Lazy: This is computed on first use rather than at construction time. The manager is
+    // constructed by the AndroidX Startup initializer on the main thread during app cold start,
+    // where SharedPreferences disk load + JSON decoding have been observed to cause ANRs.
+    private val _connectionStatus: MutableStateFlow<ConnectionStatus> by lazy {
+        MutableStateFlow(_computedConnectionStatus)
+    }
 
     private fun connectionStatusDidChange() {
         _connectionStatus.value = _computedConnectionStatus
@@ -164,24 +169,21 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
                 .build()
         }
 
-        @OptIn(ExperimentalStdlibApi::class)
-        private inline fun <reified T : Any> SharedPreferences.getJson(key: String): T? =
-            getJson(key, default = null)
+        // NOTE: Adapters are resolved by Java Class, not the reified `Moshi.adapter<T>()`
+        // extension. The latter uses `typeOf<T>()`, which bootstraps the whole kotlin-reflect
+        // runtime when kotlin-reflect is on the host app classpath (observed cold start ANRs).
 
-        @OptIn(ExperimentalStdlibApi::class)
-        private inline fun <reified T> SharedPreferences.getJson(key: String, default: T): T {
-            val jsonString = getString(key, null) ?: return default
-            val adapter = moshi.adapter<T>()
-            return adapter.fromJson(jsonString)
+        private fun <T : Any> SharedPreferences.getJson(key: String, type: Class<T>): T? {
+            val jsonString = getString(key, null) ?: return null
+            return moshi.adapter(type).fromJson(jsonString)
                 ?: throw IllegalStateException("Failed to decode JSON string")
         }
 
-        @OptIn(ExperimentalStdlibApi::class)
         private inline fun <reified T : Any> SharedPreferences.Editor.putJson(
             key: String,
             value: T?,
         ): SharedPreferences.Editor {
-            val adapter = moshi.adapter<T>()
+            val adapter = moshi.adapter(T::class.java)
             return putString(key, value?.let(adapter::toJson))
         }
     }

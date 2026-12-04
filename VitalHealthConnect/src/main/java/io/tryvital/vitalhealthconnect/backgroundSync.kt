@@ -4,14 +4,12 @@
 package io.tryvital.vitalhealthconnect
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContract
@@ -35,7 +33,10 @@ private val BACKGROUND_SYNC_INTERVAL_MINIMUM = 15.minutes
 private val BACKGROUND_SYNC_INTERVAL_DEFAULT = 1.hours
 
 val VitalHealthConnectManager.isBackgroundSyncEnabled: Boolean
-    get() = sharedPreferences.getBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
+    get() = sharedPreferences.getBoolean(UnSecurePrefKeys.useExactAlarmKey, false) && context.hasExactAlarmPermission()
+
+private fun Context.hasExactAlarmPermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
 val VitalHealthConnectManager.backgroundSyncScheduledAt: Instant?
     get() = sharedPreferences.getLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
@@ -146,12 +147,7 @@ fun VitalHealthConnectManager.enableBackgroundSyncContract() = object: ActivityR
         context: Context,
         input: Unit?
     ): SynchronousResult<Boolean>? {
-        val alarmManager = context.getSystemService(AlarmManager::class.java)
-
-        if (
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S
-            || alarmManager.canScheduleExactAlarms()
-        ) {
+        if (context.hasExactAlarmPermission()) {
             VitalLogger.getOrCreate().info { "BgSync: can enable exact alarm non-interactively" }
             return enableBackgroundSync().let(::SynchronousResult)
         }
@@ -173,11 +169,8 @@ fun VitalHealthConnectManager.enableBackgroundSyncContract() = object: ActivityR
     override fun parseResult(resultCode: Int, intent: Intent?): Boolean {
         VitalLogger.getOrCreate().info { "BgSync: permission request result: $resultCode" }
 
-        return if (resultCode == Activity.RESULT_OK) {
-            enableBackgroundSync()
-        } else {
-            false
-        }
+        // Settings can return RESULT_CANCELED even when the user granted access.
+        return context.hasExactAlarmPermission() && enableBackgroundSync()
     }
 }
 
@@ -195,9 +188,17 @@ fun VitalHealthConnectManager.disableBackgroundSync() {
     VitalLogger.getOrCreate().info { "BgSync: disabled" }
 }
 
-internal fun VitalHealthConnectManager.cancelPendingAlarm() {
-    check(Looper.getMainLooper().isCurrentThread)
+/**
+ * Serializes exact alarm (re)scheduling, which can happen on the main thread (process lifecycle,
+ * public APIs) as well as on a background thread ([SyncBroadcastReceiver]).
+ */
+private val exactAlarmLock = Any()
 
+internal fun VitalHealthConnectManager.cancelPendingAlarm() = synchronized(exactAlarmLock) {
+    cancelPendingAlarmLocked()
+}
+
+private fun VitalHealthConnectManager.cancelPendingAlarmLocked() {
     val pendingIntent = makeSyncPendingIntent(PendingIntent.FLAG_NO_CREATE)
     if (pendingIntent != null) {
         val alarmManager = context.getSystemService(AlarmManager::class.java)
@@ -222,24 +223,30 @@ private fun VitalHealthConnectManager.enableBackgroundSync(): Boolean {
     }
 }
 
+/**
+ * Re-applies the effective background sync interval after it may have changed (remote sync state
+ * stored, or historical stage completed). Thread-safe; runs on the caller's thread.
+ */
 internal fun VitalHealthConnectManager.reevaluateBackgroundSyncAlarm() {
-    Handler(Looper.getMainLooper()).post {
-        if (isBackgroundSyncEnabled) {
-            scheduleNextExactAlarm(force = false)
-        }
+    if (isBackgroundSyncEnabled) {
+        scheduleNextExactAlarm(force = false)
     }
 }
 
-internal fun VitalHealthConnectManager.scheduleNextExactAlarm(force: Boolean): Boolean {
-    check(Looper.getMainLooper().isCurrentThread)
+/**
+ * Thread-safe. Can be called from any thread.
+ */
+internal fun VitalHealthConnectManager.scheduleNextExactAlarm(force: Boolean): Boolean = synchronized(exactAlarmLock) {
+    scheduleNextExactAlarmLocked(force)
+}
 
+private fun VitalHealthConnectManager.scheduleNextExactAlarmLocked(force: Boolean): Boolean {
     if (pauseSynchronization) {
         VitalLogger.getOrCreate().info { "BgSync: scheduling skipped; sync is paused" }
         return false
     }
 
-    val alarmManager = context.getSystemService(AlarmManager::class.java)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+    if (!context.hasExactAlarmPermission()) {
         VitalLogger.getOrCreate().info { "BgSync: scheduling aborted; no permission to use exact alarm" }
         return false
     }
@@ -261,7 +268,7 @@ internal fun VitalHealthConnectManager.scheduleNextExactAlarm(force: Boolean): B
 
     // The requested alarm time is subject to OS throttling such as Doze mode.
     AlarmManagerCompat.setExact(
-        alarmManager,
+        context.getSystemService(AlarmManager::class.java),
         AlarmManager.RTC_WAKEUP,
         nextAlarmAt,
         makeSyncPendingIntent(PendingIntent.FLAG_UPDATE_CURRENT)!!,

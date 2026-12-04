@@ -574,7 +574,7 @@ class VitalHealthConnectManager private constructor(
         work.enqueue()
     }
 
-    private fun cancelSyncWorker(): Operation {
+    internal fun cancelSyncWorker(): Operation {
         return WorkManager.getInstance(context)
             .cancelUniqueWork(WorkNames.resourceSyncStarter)
     }
@@ -598,6 +598,20 @@ class VitalHealthConnectManager private constructor(
 
     @OptIn(DelicateCoroutinesApi::class)
     private fun setupSyncWorkerObservation() {
+        // This runs as part of manager initialization, which happens on the main thread during
+        // app cold start. Set up the observation in the background, since WorkManager
+        // initialization and its database queries have been observed to cause ANRs.
+        //
+        // Note that `LiveData.asFlow()` registers its LiveData observer on the main thread by
+        // itself, so the flow can be collected on any dispatcher.
+        //
+        // This is a permanent observation, not a cancellable task on logOut().
+        GlobalScope.launch(Dispatchers.Default) {
+            observeSyncWorker()
+        }
+    }
+
+    private suspend fun observeSyncWorker() {
         WorkManager.getInstance(context)
             .getWorkInfosForUniqueWorkLiveData(WorkNames.resourceSyncStarter)
             .asFlow()
@@ -614,8 +628,7 @@ class VitalHealthConnectManager private constructor(
                     else -> {}
                 }
             }
-            // This is a permanent observation, not a cancellable task on logOut().
-            .launchIn(GlobalScope + Dispatchers.Main)
+            .collect()
     }
 
     private fun updateStatusFromJob(workInfo: WorkInfo, resource: VitalResource) {
