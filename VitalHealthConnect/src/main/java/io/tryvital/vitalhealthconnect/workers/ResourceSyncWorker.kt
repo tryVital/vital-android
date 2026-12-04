@@ -34,6 +34,7 @@ import io.tryvital.vitalhealthconnect.records.RecordProcessor
 import io.tryvital.vitalhealthconnect.records.RecordReader
 import io.tryvital.vitalhealthcore.records.RecordUploader
 import io.tryvital.vitalhealthconnect.records.VitalClientRecordUploader
+import io.tryvital.vitalhealthconnect.reevaluateBackgroundSyncAlarm
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncContextTag
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncID
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
@@ -282,6 +283,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             timeZone = timeZone,
             processorOptions = processorOptions,
         )
+        manager.reevaluateBackgroundSyncAlarm()
     }
 
     private suspend fun incrementalBackfill(

@@ -49,6 +49,7 @@ dependencies {
     implementation "com.squareup.moshi:moshi:$moshi"
     implementation "com.squareup.moshi:moshi-adapters:$moshi"
     ksp "com.squareup.moshi:moshi-kotlin-codegen:$moshi"
+    testImplementation "junit:junit:$junit"
 }
 
 publishing {

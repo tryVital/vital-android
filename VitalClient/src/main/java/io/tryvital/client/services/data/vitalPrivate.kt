@@ -23,6 +23,20 @@ enum class UserSDKSyncStatus {
     @Json(name = "active") Active;
 }
 
+@JsonClass(generateAdapter = false)
+enum class BackgroundSyncFrequency {
+    Hourly,
+    Daily;
+
+    companion object {
+        fun fromRawValue(value: String?): BackgroundSyncFrequency? = when (value) {
+            "hourly" -> Hourly
+            "daily" -> Daily
+            else -> null
+        }
+    }
+}
+
 @JsonClass(generateAdapter = true)
 data class UserSDKSyncStateResponse(
     val status: UserSDKSyncStatus,
@@ -34,6 +48,8 @@ data class UserSDKSyncStateResponse(
     val perDeviceActivityTS: Boolean = false,
     @Json(name = "expires_in")
     val expiresIn: Long = 14400,
+    @Json(name = "background_sync_frequency")
+    val backgroundSyncFrequency: String? = null,
 ) {
     override fun toString(): String = buildString {
         append("(status=${status.name}, perDeviceActivityTs=$perDeviceActivityTS, expiresIn=$expiresIn")

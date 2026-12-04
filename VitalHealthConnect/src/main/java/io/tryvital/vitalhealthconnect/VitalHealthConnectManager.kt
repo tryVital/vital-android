@@ -129,6 +129,7 @@ class VitalHealthConnectManager private constructor(
     init {
         vitalLogger.logI("VitalHealthConnectManager initialized")
         _status.tryEmit(SyncStatus.Unknown)
+        localSyncStateManager.onRemoteStateStored = { reevaluateBackgroundSyncAlarm() }
 
         taskScope.launch(Dispatchers.Main.immediate) {
             processLifecycleObserver = processLifecycleObserver(this@VitalHealthConnectManager)

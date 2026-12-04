@@ -6,6 +6,7 @@ import com.squareup.moshi.adapter
 import io.tryvital.client.VitalClient
 import io.tryvital.client.createConnectedSourceIfNotExist
 import io.tryvital.client.services.VitalPrivateApi
+import io.tryvital.client.services.data.BackgroundSyncFrequency
 import io.tryvital.client.services.data.ManualProviderSlug
 import io.tryvital.client.services.data.UserSDKSyncStateBody
 import io.tryvital.client.services.data.UserSDKSyncStatus
@@ -31,6 +32,7 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
     private val statusMapper: (ConnectionPolicy, UserSDKSyncStatus?) -> ConnectionStatus,
     private val connectionPausedFactory: () -> Throwable,
     private val connectionDestroyedFactory: () -> Throwable,
+    private val onRemoteStateStored: (() -> Unit)? = null,
 ) : LocalSyncStateProvider {
 
     override fun getPersistedLocalSyncState(): LocalSyncState? = preferences.getJson(localSyncStateKey)
@@ -121,9 +123,11 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
                 ingestionEnd = backendState.requestEndDate,
                 perDeviceActivityTS = backendState.perDeviceActivityTS,
                 expiresAt = now.plusSeconds(backendState.expiresIn),
+                backgroundSyncFrequency = BackgroundSyncFrequency.fromRawValue(backendState.backgroundSyncFrequency),
             )
 
             setPersistedLocalSyncState(newState)
+            onRemoteStateStored?.invoke()
 
             vitalLogger.info { "LocalSyncState: updated; $newState" }
 
