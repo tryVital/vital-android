@@ -209,6 +209,7 @@ class VitalHealthConnectManager private constructor(
         for (resource in VitalResource.values()) {
             editor.remove(UnSecurePrefKeys.syncStateKey(resource))
             editor.remove(UnSecurePrefKeys.monitoringTypesKey(resource))
+            editor.remove(resource.dailyLaneWatermarkKey)
         }
         editor.apply()
         historicalPullTracker.reset()

@@ -103,35 +103,7 @@ class SyncProgressStore private constructor(
     ) {
         val augmentedTags = id.tags.toMutableSet().also(::insertAppStateTags)
         mutate(listOf(id.resource.backfillType)) { res ->
-            val now = Instant.now()
-            val latest = res.syncs.lastOrNull()
-            val appendsToLatest = latest?.start == id.start ||
-                (status == SyncProgress.SyncStatus.deprioritized && latest?.lastStatus == SyncProgress.SyncStatus.deprioritized)
-
-            if (appendsToLatest && latest != null) {
-                latest.append(status, now, errorDetails)
-                latest.tags += augmentedTags
-                latest.dataCount += dataCount
-
-                when (status) {
-                    SyncProgress.SyncStatus.completed,
-                    SyncProgress.SyncStatus.error,
-                    SyncProgress.SyncStatus.cancelled,
-                    SyncProgress.SyncStatus.noData -> latest.end = now
-                    SyncProgress.SyncStatus.deprioritized -> latest.pruneDeprioritizedStatus(afterFirst = 10)
-                    else -> Unit
-                }
-            } else {
-                if (res.syncs.size > 50) res.syncs.removeAt(0)
-                res.syncs += SyncProgress.Sync(
-                    start = id.start,
-                    statuses = mutableListOf(SyncProgress.Event(id.start, status, errorDetails = errorDetails)),
-                    tags = augmentedTags,
-                    dataCount = dataCount,
-                )
-            }
-
-            res.dataCount += dataCount
+            res.recordSync(id, status, augmentedTags, Instant.now(), errorDetails, dataCount)
         }
     }
 

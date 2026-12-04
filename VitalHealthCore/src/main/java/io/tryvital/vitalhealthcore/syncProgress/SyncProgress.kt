@@ -73,6 +73,7 @@ data class SyncProgress(
     ) {
         val id: Instant get() = start
         val lastStatus: SyncStatus get() = statuses.last().type
+        val isHistorical: Boolean get() = SyncContextTag.historicalStage in tags
 
         fun append(status: SyncStatus, timestamp: Instant = Instant.now(), errorDetails: String? = null) {
             statuses += Event(timestamp, status, errorDetails = errorDetails)
@@ -87,6 +88,15 @@ data class SyncProgress(
                 .map { it.index + afterFirst }
                 .toSet()
             statuses.removeAll(statuses.filterIndexed { i, _ -> i in indices })
+        }
+
+        /**
+         * Keeps the first status and the latest [count] statuses. A historical stage retried
+         * across many syncs would otherwise grow without bound.
+         */
+        fun pruneStatuses(keepingLast: Int) {
+            if (statuses.size <= keepingLast + 1) return
+            statuses.subList(1, statuses.size - keepingLast).clear()
         }
     }
 
@@ -107,8 +117,84 @@ data class SyncProgress(
         @Json(name = "first_asked")
         var firstAsked: Instant? = null
     ) {
+        /** The most recently updated sync of either lane. */
         val latestSync: Sync? get() = syncs.lastOrNull()
+
+        /**
+         * The most recently updated daily sync, falling back to [latestSync] before the first one.
+         * Historical syncs log separately, so they must not hide the state of daily sync.
+         */
+        val latestDailySync: Sync? get() = syncs.lastOrNull { !it.isHistorical } ?: latestSync
+
+        /** The most recently updated historical stage sync. */
+        val latestHistoricalSync: Sync? get() = syncs.lastOrNull { it.isHistorical }
+
         inline fun with(action: Resource.() -> Unit) = action()
+
+        /**
+         * Record [status] for the sync [id]. SDK internal; use [SyncProgressStore.recordSync].
+         *
+         * `syncs` is ordered by last update. The daily and historical lanes of a resource can
+         * report progress concurrently, so a sync is matched by its start and lane, not only
+         * against the latest sync. Each lane keeps its own most recent syncs, so that frequent
+         * daily syncs never purge the historical ones.
+         */
+        fun recordSync(
+            id: SyncID,
+            status: SyncStatus,
+            tags: Set<SyncContextTag>,
+            now: Instant,
+            errorDetails: String? = null,
+            dataCount: Int = 0,
+        ) {
+            val isHistorical = SyncContextTag.historicalStage in id.tags
+            val latest = syncs.lastOrNull()
+            val index = when {
+                latest != null && latest.isHistorical == isHistorical && (
+                    latest.start == id.start ||
+                        (status == SyncStatus.deprioritized && latest.lastStatus == SyncStatus.deprioritized)
+                    ) -> syncs.lastIndex
+                else -> syncs.indexOfLast { it.start == id.start && it.isHistorical == isHistorical }
+            }
+
+            if (index >= 0) {
+                val sync = syncs.removeAt(index)
+                sync.append(status, now, errorDetails)
+                sync.tags += tags
+                sync.dataCount += dataCount
+
+                when (status) {
+                    SyncStatus.completed, SyncStatus.error, SyncStatus.cancelled, SyncStatus.noData -> sync.end = now
+                    SyncStatus.started -> sync.end = null
+                    SyncStatus.deprioritized -> sync.pruneDeprioritizedStatus(afterFirst = 10)
+                    else -> Unit
+                }
+                sync.pruneStatuses(keepingLast = MAX_STATUSES_PER_SYNC)
+                syncs += sync
+
+            } else {
+                val lane = syncs.filter { it.isHistorical == isHistorical }
+                val limit = if (isHistorical) MAX_HISTORICAL_SYNCS else MAX_DAILY_SYNCS
+                if (lane.size > limit) {
+                    syncs.remove(lane.first())
+                }
+
+                syncs += Sync(
+                    start = id.start,
+                    statuses = mutableListOf(Event(id.start, status, errorDetails = errorDetails)),
+                    tags = tags.toMutableSet(),
+                    dataCount = dataCount,
+                )
+            }
+
+            this.dataCount += dataCount
+        }
+
+        companion object {
+            const val MAX_DAILY_SYNCS = 50
+            const val MAX_HISTORICAL_SYNCS = 10
+            const val MAX_STATUSES_PER_SYNC = 100
+        }
     }
 
     @JsonClass(generateAdapter = false)
