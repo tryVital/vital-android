@@ -84,17 +84,18 @@ class VitalSamsungHealthManager private constructor(
                 .putBoolean(UnSecurePrefKeys.pauseSyncKey, newValue)
                 .apply()
 
-            // Cancel exact alarm if we are pausing
-            if (!oldValue && newValue && isBackgroundSyncEnabled) {
+            // Cancel any pending exact alarm and running sync if we are pausing.
+            // NOTE: This must not depend on `isBackgroundSyncEnabled`, which also reflects the
+            // current exact alarm permission. A sync can be running (e.g., foreground triggered)
+            // regardless of the background sync state.
+            if (!oldValue && newValue) {
                 cancelPendingAlarm()
                 cancelSyncWorker()
             }
 
             if (oldValue && !newValue) {
-                if (isBackgroundSyncEnabled) {
-                    // Re-schedule exact alarm if we are un-pausing.
-                    scheduleNextExactAlarm(force = true)
-                }
+                // Re-schedule exact alarm if we are un-pausing.
+                scheduleNextExactAlarmIfEnabled(force = true)
 
                 // Auto-trigger a sync on unpausing
                 launchAutoSyncWorker(startForeground = true) {
@@ -619,7 +620,18 @@ class VitalSamsungHealthManager private constructor(
                 }
 
                 when (it.state) {
-                    WorkInfo.State.SUCCEEDED -> _status.tryEmit(SyncStatus.SyncingCompleted)
+                    WorkInfo.State.SUCCEEDED -> {
+                        if (it.outputData.getBoolean(ResourceSyncStarterOutput.DEADLINE_REACHED, false)) {
+                            // Android 14+: The sync was cut short to stay within the shortService
+                            // FGS time limit. Do not report completion.
+                            val unfinished = it.outputData.getStringArray(ResourceSyncStarterOutput.UNFINISHED_RESOURCES) ?: emptyArray()
+                            for (resource in unfinished) {
+                                _status.tryEmit(SyncStatus.ResourceSyncFailed(VitalResource.valueOf(resource)))
+                            }
+                        } else {
+                            _status.tryEmit(SyncStatus.SyncingCompleted)
+                        }
+                    }
                     else -> {}
                 }
             }

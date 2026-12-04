@@ -4,7 +4,6 @@
 package io.tryvital.vitalsamsunghealth
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
@@ -29,7 +28,10 @@ private val BACKGROUND_SYNC_INTERVAL_MINIMUM = 15.minutes
 private val BACKGROUND_SYNC_INTERVAL_DEFAULT = 1.hours
 
 val VitalSamsungHealthManager.isBackgroundSyncEnabled: Boolean
-    get() = sharedPreferences.getBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
+    get() = sharedPreferences.getBoolean(UnSecurePrefKeys.useExactAlarmKey, false) && context.hasExactAlarmPermission()
+
+private fun Context.hasExactAlarmPermission(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
 val VitalSamsungHealthManager.backgroundSyncScheduledAt: Instant?
     get() = sharedPreferences.getLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
@@ -111,12 +113,7 @@ fun VitalSamsungHealthManager.enableBackgroundSyncContract() = object: ActivityR
         context: Context,
         input: Unit
     ): SynchronousResult<Boolean>? {
-        val alarmManager = context.getSystemService(AlarmManager::class.java)
-
-        if (
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S
-            || alarmManager.canScheduleExactAlarms()
-        ) {
+        if (context.hasExactAlarmPermission()) {
             VitalLogger.getOrCreate().info { "BgSync: can enable exact alarm non-interactively" }
             return enableBackgroundSync().let(::SynchronousResult)
         }
@@ -138,30 +135,41 @@ fun VitalSamsungHealthManager.enableBackgroundSyncContract() = object: ActivityR
     override fun parseResult(resultCode: Int, intent: Intent?): Boolean {
         VitalLogger.getOrCreate().info { "BgSync: permission request result: $resultCode" }
 
-        return if (resultCode == Activity.RESULT_OK) {
-            enableBackgroundSync()
-        } else {
-            false
+        // Settings can return RESULT_CANCELED even when the user granted access. So we re-read
+        // the current permission state instead of relying on the result code.
+        if (context.hasExactAlarmPermission()) {
+            return enableBackgroundSync()
         }
+
+        // The user returned without granting access. Clear any earlier opt-in, so that the stored
+        // state matches the `false` we report. Otherwise, a later grant (for any reason) would
+        // silently resume background sync that the host app was told is not enabled.
+        disableBackgroundSync()
+        return false
     }
 }
 
 fun VitalSamsungHealthManager.disableBackgroundSync() {
     check(Looper.getMainLooper().isCurrentThread)
 
-    cancelPendingAlarm()
+    // The alarm cancellation and the flag update must be atomic with respect to
+    // [scheduleNextExactAlarmIfEnabled], so that it cannot reschedule after we have disabled.
+    synchronized(exactAlarmLock) {
+        cancelPendingAlarmLocked()
 
-    sharedPreferences.edit()
-        .putLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
-        .putBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
-        .apply()
+        sharedPreferences.edit()
+            .putLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
+            .putBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
+            .apply()
+    }
 
     VitalLogger.getOrCreate().info { "BgSync: disabled" }
 }
 
 /**
- * Serializes exact alarm (re)scheduling, which can happen on the main thread (process lifecycle,
- * public APIs) as well as on a background thread ([SyncBroadcastReceiver]).
+ * Serializes exact alarm (re)scheduling and the background sync enabled flag, which are accessed
+ * on the main thread (process lifecycle, public APIs) as well as on a background thread
+ * ([SyncBroadcastReceiver]).
  */
 private val exactAlarmLock = Any()
 
@@ -186,8 +194,8 @@ private fun VitalSamsungHealthManager.cancelPendingAlarmLocked() {
  * This is private. Customers should all use [enableBackgroundSyncContract], which has integrated
  * permission handling.
  */
-private fun VitalSamsungHealthManager.enableBackgroundSync(): Boolean {
-    return scheduleNextExactAlarm(force = false).also { success ->
+private fun VitalSamsungHealthManager.enableBackgroundSync(): Boolean = synchronized(exactAlarmLock) {
+    scheduleNextExactAlarmLocked(force = false).also { success ->
         sharedPreferences.edit()
             .putBoolean(UnSecurePrefKeys.useExactAlarmKey, success)
             .apply()
@@ -195,9 +203,19 @@ private fun VitalSamsungHealthManager.enableBackgroundSync(): Boolean {
 }
 
 /**
+ * (Re)schedule the next exact alarm, but only if background sync is enabled. The check and the
+ * scheduling happen atomically with respect to [disableBackgroundSync].
+ *
  * Thread-safe. Can be called from any thread.
+ *
+ * @return `true` if background sync is enabled and the alarm is scheduled.
  */
-internal fun VitalSamsungHealthManager.scheduleNextExactAlarm(force: Boolean): Boolean = synchronized(exactAlarmLock) {
+internal fun VitalSamsungHealthManager.scheduleNextExactAlarmIfEnabled(force: Boolean): Boolean = synchronized(exactAlarmLock) {
+    if (!isBackgroundSyncEnabled) {
+        VitalLogger.getOrCreate().info { "BgSync: scheduling skipped; background sync is disabled" }
+        return@synchronized false
+    }
+
     scheduleNextExactAlarmLocked(force)
 }
 
@@ -207,8 +225,7 @@ private fun VitalSamsungHealthManager.scheduleNextExactAlarmLocked(force: Boolea
         return false
     }
 
-    val alarmManager = context.getSystemService(AlarmManager::class.java)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+    if (!context.hasExactAlarmPermission()) {
         VitalLogger.getOrCreate().info { "BgSync: scheduling aborted; no permission to use exact alarm" }
         return false
     }
@@ -232,7 +249,7 @@ private fun VitalSamsungHealthManager.scheduleNextExactAlarmLocked(force: Boolea
     // `setExact` is already subjected to OS throttling e.g. Doze mode, so there is little to no
     // point for us to vary our request. Keep it simple & stupid, and let the OS do its job.
     AlarmManagerCompat.setExact(
-        alarmManager,
+        context.getSystemService(AlarmManager::class.java),
         AlarmManager.RTC_WAKEUP,
         nextAlarmAt,
         makeSyncPendingIntent(PendingIntent.FLAG_UPDATE_CURRENT)!!,
