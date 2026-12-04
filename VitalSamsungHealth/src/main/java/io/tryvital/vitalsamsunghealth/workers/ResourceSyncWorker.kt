@@ -48,8 +48,10 @@ import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncID
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncStatus
 import io.tryvital.vitalhealthcore.workers.LocalSyncState
+import io.tryvital.vitalhealthcore.workers.SyncLane
 import kotlinx.coroutines.CancellationException
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.TimeZone
 
 const val VITAL_SYNC_NOTIFICATION_ID = 123
@@ -64,10 +66,13 @@ internal val moshi by lazy {
 internal data class ResourceSyncWorkerInput(
     val resource: RemappedVitalResource,
     val tags: List<SyncProgress.SyncContextTag> = emptyList(),
+    /** `null`: both lanes in one go, i.e., the stage the resource is in. Work enqueued by older SDK versions. */
+    val lane: SyncLane? = null,
 ) {
     fun toData(): Data = Data.Builder().run {
         putString("resource", resource.toString())
         putIntArray("tags", tags.map { it.rawValue }.toIntArray())
+        lane?.let { putString("lane", it.name) }
         build()
     }
 
@@ -78,7 +83,8 @@ internal data class ResourceSyncWorkerInput(
                     data.getString("resource") ?: throw IllegalArgumentException("Missing resource")
                 )
             ),
-            tags = data.getIntArray("tags")?.map(SyncProgress.SyncContextTag::of) ?: emptyList()
+            tags = data.getIntArray("tags")?.map(SyncProgress.SyncContextTag::of) ?: emptyList(),
+            lane = data.getString("lane")?.let(SyncLane::valueOf),
         )
     }
 }
@@ -253,8 +259,15 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         )
 
         when (instruction) {
-            is SyncInstruction.DoHistorical -> historicalBackfill(instruction, timeZone, processorOptions)
-            is SyncInstruction.DoIncremental -> incrementalBackfill(instruction, timeZone, processorOptions)
+            is SyncInstruction.DoHistorical -> when (input.lane) {
+                SyncLane.Daily -> dailyLaneCatchUp(instruction, localSyncState, timeZone, processorOptions)
+                SyncLane.Historical, null -> historicalBackfill(instruction, timeZone, processorOptions)
+            }
+
+            is SyncInstruction.DoIncremental -> when (input.lane) {
+                SyncLane.Daily, null -> incrementalBackfill(instruction, timeZone, processorOptions)
+                SyncLane.Historical -> vitalLogger.info { "${input.resource}: historical lane: nothing to do" }
+            }
         }
 
         // TODO: Report synced vs nothing to sync
@@ -294,6 +307,52 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         }
 
         return instruction to localSyncState
+    }
+
+    /**
+     * The daily lane while the historical stage is pending: upload the recent days as daily data,
+     * so they are not held back by the historical stage. The sync state is left untouched; the
+     * historical stage later covers the same range, and the backend deduplicates.
+     */
+    private suspend fun dailyLaneCatchUp(
+        instruction: SyncInstruction.DoHistorical,
+        localSyncState: LocalSyncState,
+        timeZone: TimeZone,
+        processorOptions: ProcessorOptions,
+    ) {
+        val start = maxOf(
+            instruction.start,
+            localSyncState.historicalStageAnchor.minus(SyncLane.DAILY_LANE_LOOKBACK_DAYS, ChronoUnit.DAYS),
+        )
+        val end = instruction.end
+
+        if (!start.isBefore(end)) {
+            vitalLogger.info { "${input.resource}: daily lane: empty range" }
+            return
+        }
+
+        vitalLogger.info { "${input.resource}: daily lane catch-up $start ..< $end" }
+
+        val data = readResourceByTimeRange(
+            resource = input.resource,
+            startTime = start,
+            endTime = end,
+            stage = DataStage.Daily,
+            timeZone = timeZone,
+            reader = recordReader,
+            processor = recordProcessor,
+            processorOptions = processorOptions,
+        )
+
+        if (data.isNotEmpty()) {
+            uploadResources(
+                data,
+                uploader = recordUploader,
+                stage = DataStage.Daily,
+                timeZoneId = timeZone.id,
+                userId = VitalClient.checkUserId(),
+            )
+        }
     }
 
     /**
@@ -620,3 +679,7 @@ internal inline fun <reified T : Any> SharedPreferences.Editor.putJson(
 }
 
 internal val VitalResource.syncStateKey get() = UnSecurePrefKeys.syncStateKey(this)
+
+/** Whether [resource] has not yet completed its historical stage. */
+internal fun SharedPreferences.isHistoricalStagePending(resource: RemappedVitalResource): Boolean =
+    getJson<ResourceSyncState>(resource.wrapped.syncStateKey) !is ResourceSyncState.Incremental

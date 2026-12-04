@@ -1,0 +1,21 @@
+package io.tryvital.vitalhealthcore.workers
+
+/**
+ * Each resource syncs in two lanes, mirroring vital-ios#375:
+ *
+ * - [Daily]: recent data. The incremental stage, or, while the historical stage is still pending,
+ *   a catch-up of the recent days ([DAILY_LANE_LOOKBACK_DAYS]) that leaves the sync state untouched.
+ * - [Historical]: the historical stage only.
+ *
+ * A sync runs the daily lane of every resource before any historical lane, so a slow or failing
+ * historical backfill never delays recent data, and time limits (e.g. the Android 14+ shortService
+ * FGS deadline) cut into history rather than into recent data.
+ */
+enum class SyncLane {
+    Daily, Historical;
+
+    companion object {
+        /** The daily lane's look-back while the historical stage is pending. */
+        const val DAILY_LANE_LOOKBACK_DAYS = 7L
+    }
+}
