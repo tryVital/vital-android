@@ -10,6 +10,7 @@ import io.tryvital.vitalhealthcore.workers.HistoricalPull
 import io.tryvital.vitalhealthcore.workers.HistoricalPullStorage
 import io.tryvital.vitalhealthcore.workers.HistoricalPullTracker
 import io.tryvital.vitalhealthcore.workers.HistoricalReadFailure
+import io.tryvital.vitalhealthcore.ext.redactedStackTrace
 import io.tryvital.vitalhealthcore.workers.HistoricalStageRegistrar
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -154,7 +155,6 @@ class HistoricalPullTrackerTests {
 
         assertTrue(tracker.recordCloseFailure(type, pull, conflict("sdk_historical_pull_superseded")))
         assertTrue("transient: retry", !tracker.recordCloseFailure(type, pull, UploadFailure(503, "")))
-        assertTrue("uncoded 409: retry", !tracker.recordCloseFailure(type, pull, UploadFailure(409, "{}")))
 
         repeat(HistoricalPullTracker.SKIP_THRESHOLD - 1) {
             assertTrue(!tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(422, "bad time zone")))
@@ -259,6 +259,53 @@ class HistoricalPullTrackerTests {
         }
 
         assertEquals("sdk_read_error", storage.get(type)!!.skippedWindows.single().errorType)
+    }
+
+    @Test
+    fun `repeated supersession continues untracked without re-registering`() = runBlocking {
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD) {
+            val pull = tracker.begin(type, start, end)
+            assertEquals(HistoricalFailureOutcome.Reregister, tracker.recordFailure(type, pull, conflict("sdk_historical_pull_superseded")))
+        }
+        val calls = registrar.calls.size
+
+        val pull = tracker.begin(type, start, end)
+        assertTrue(pull.untracked)
+        assertNull(pull.pullId)
+        assertNull(tracker.chunkInfo(pull, isFinalChunk = true).historicalPullId)
+        assertEquals("no more registrations", calls, registrar.calls.size)
+        assertEquals("range stays frozen", start, pull.rangeStart)
+    }
+
+    @Test
+    fun `rejected registration is not retried for the pull`() = runBlocking {
+        registrar.respond = { throw UploadFailure(400, "bad request") }
+        tracker.begin(type, start, end)
+        tracker.begin(type, start, end)
+
+        assertEquals(1, registrar.calls.size)
+    }
+
+    @Test
+    fun `uncoded 409 on close counts towards dropping it`() = runBlocking {
+        val pull = tracker.begin(type, start, end)
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD - 1) {
+            assertTrue(!tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(409, "{}")))
+        }
+        assertTrue(tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(409, "{}")))
+    }
+
+    @Test
+    fun `redacted stack trace hides payloads`() {
+        val error = RuntimeException(
+            "wrapper",
+            IllegalArgumentException("Unable to convert SummaryPayload(data=[secret\nhealth data]) to RequestBody"),
+        )
+        val trace = error.redactedStackTrace()
+
+        assertTrue(trace, "secret" !in trace)
+        assertTrue(trace, trace.contains("Unable to convert <redacted> to RequestBody"))
+        assertTrue(trace, trace.contains("wrapper"))
     }
 
     @Test

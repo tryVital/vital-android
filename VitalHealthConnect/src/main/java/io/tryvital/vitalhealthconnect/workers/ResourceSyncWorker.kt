@@ -42,6 +42,7 @@ import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncStatus
 import io.tryvital.vitalhealthcore.workers.LocalSyncState
 import io.tryvital.vitalhealthcore.workers.HistoricalFailureOutcome
 import io.tryvital.vitalhealthcore.workers.HistoricalPull
+import io.tryvital.vitalhealthcore.ext.redactedStackTrace
 import io.tryvital.vitalhealthcore.workers.HistoricalReadFailure
 import io.tryvital.vitalhealthcore.model.backfillType
 import io.tryvital.vitalhealthcore.records.UploadFailure
@@ -177,7 +178,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             syncProgressStore.recordSync(
                 syncID,
                 SyncProgress.SyncStatus.error,
-                errorDetails = exc.stackTraceToString()
+                errorDetails = exc.redactedStackTrace()
             )
             throw exc
 

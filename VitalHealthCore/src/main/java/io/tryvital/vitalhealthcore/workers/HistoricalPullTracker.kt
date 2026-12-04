@@ -37,6 +37,13 @@ data class HistoricalPull(
     val closePending: Boolean = false,
     /** Consecutive irrecoverable failures of the close upload. */
     val closeFailures: Int = 0,
+    /** Re-registrations caused by coded 409s on uploads. */
+    val reregistrations: Int = 0,
+    /**
+     * Gave up on tracking this pull: registration was rejected, or uploads kept being superseded.
+     * Uploads carry no pull metadata, and registration is not retried for this pull.
+     */
+    val untracked: Boolean = false,
 )
 
 interface HistoricalPullStorage {
@@ -115,7 +122,7 @@ class HistoricalPullTracker(
             ?.takeIf { !rangeStart.isBefore(it.rangeStart.minus(BACKWARD_DRIFT_TOLERANCE)) && rangeStart.isBefore(it.rangeEnd) }
             ?: HistoricalPull(rangeStart, rangeEnd, newIdempotencyKey()).also { storage.set(type, it) }
 
-        if (pull.pullId == null && !pull.closePending) {
+        if (pull.pullId == null && !pull.closePending && !pull.untracked) {
             pull = register(type, pull)
         }
 
@@ -152,6 +159,8 @@ class HistoricalPullTracker(
                     // Registration would fail the same way on every retry. Rather than stalling the
                     // historical stage (which never needed registration before), continue untracked.
                     logger.info { "HistoricalPull($type): registration rejected (${failure.statusCode}); continuing untracked" }
+                    current = current.copy(untracked = true)
+                    storage.set(type, current)
                     return current
                 }
 
@@ -195,7 +204,9 @@ class HistoricalPullTracker(
             return true
         }
 
-        if (failure.statusCode !in irrecoverableStatusCodes) {
+        // An uncoded 409 is counted too: the close carries no data, so retrying it indefinitely
+        // cannot help.
+        if (failure.statusCode !in irrecoverableStatusCodes && failure.statusCode != 409) {
             return false
         }
 
@@ -219,8 +230,18 @@ class HistoricalPullTracker(
         val failure = error.findUploadFailure()
 
         if (failure != null && failure.statusCode == 409 && failure.errorType in reregisterErrorTypes) {
-            storage.set(type, pull.copy(idempotencyKey = newIdempotencyKey(), pullId = null))
-            logger.info { "HistoricalPull($type): ${failure.errorType}; will re-register" }
+            val reregistrations = pull.reregistrations + 1
+
+            if (reregistrations >= SKIP_THRESHOLD) {
+                // Bound the loop of "superseded -> re-register -> superseded". Continue untracked:
+                // uploads report the frozen (registered) range without a pull ID, which the backend
+                // accepts; if it rejects them too, those failures count towards skipping as usual.
+                storage.set(type, pull.copy(pullId = null, untracked = true, reregistrations = reregistrations))
+                logger.info { "HistoricalPull($type): ${failure.errorType} $reregistrations times; continuing untracked" }
+            } else {
+                storage.set(type, pull.copy(idempotencyKey = newIdempotencyKey(), pullId = null, reregistrations = reregistrations))
+                logger.info { "HistoricalPull($type): ${failure.errorType}; will re-register" }
+            }
             return HistoricalFailureOutcome.Reregister
         }
 

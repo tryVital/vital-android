@@ -19,6 +19,7 @@ import com.samsung.android.sdk.health.data.response.DataResponse
 import io.tryvital.client.VitalClient
 import io.tryvital.vitalhealthcore.workers.HistoricalFailureOutcome
 import io.tryvital.vitalhealthcore.workers.HistoricalPull
+import io.tryvital.vitalhealthcore.ext.redactedStackTrace
 import io.tryvital.vitalhealthcore.workers.HistoricalReadFailure
 import com.samsung.android.sdk.health.data.error.InvalidRequestException
 import io.tryvital.vitalhealthcore.model.backfillType
@@ -190,7 +191,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             syncProgressStore.recordSync(
                 syncID,
                 SyncProgress.SyncStatus.error,
-                errorDetails = exc.stackTraceToString()
+                errorDetails = exc.redactedStackTrace()
             )
             return if (runAttemptCount + 1 < MAX_CHANGE_SYNC_ATTEMPTS) {
                 Result.retry()
@@ -202,7 +203,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             syncProgressStore.recordSync(
                 syncID,
                 SyncProgress.SyncStatus.error,
-                errorDetails = exc.stackTraceToString()
+                errorDetails = exc.redactedStackTrace()
             )
             throw exc
 
