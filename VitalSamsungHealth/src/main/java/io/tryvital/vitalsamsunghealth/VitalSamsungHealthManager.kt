@@ -201,6 +201,7 @@ class VitalSamsungHealthManager private constructor(
             editor.remove(UnSecurePrefKeys.monitoringTypesKey(resource))
         }
         editor.apply()
+        historicalPullTracker.reset()
         localSyncStateManager.setPersistedLocalSyncState(null)
     }
 

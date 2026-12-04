@@ -313,7 +313,8 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         } catch (exc: Throwable) {
             when (val outcome = tracker.recordFailure(type, pull, exc)) {
                 HistoricalFailureOutcome.Skip -> {
-                    vitalLogger.info { "${input.resource}: historical stage skipped: $exc" }
+                    // Not `$exc`: Retrofit's encoding error message embeds the payload (health data).
+                    vitalLogger.info { "${input.resource}: historical stage skipped: ${exc::class.java.simpleName}" }
                     closeSkippedHistoricalStage(tracker.begin(type, pull.rangeStart, pull.rangeEnd), timeZone)
                 }
                 else -> {

@@ -31,7 +31,7 @@ data class HistoricalPull(
     /** `null` until registered, or when the backend does not track the pull. */
     val pullId: String? = null,
     val skippedWindows: List<SDKSkippedWindow> = emptyList(),
-    /** Consecutive irrecoverable failures of the (single) window. */
+    /** Irrecoverable failures of the (single) window. Recoverable failures in between do not reset it. */
     val irrecoverableFailures: Int = 0,
     /** The window has been skipped; only the empty final ("close") upload remains. */
     val closePending: Boolean = false,
@@ -102,16 +102,17 @@ class HistoricalPullTracker(
      *
      * The stored pull and its frozen range are reused while the proposed [rangeStart] stays within
      * the stored range. The proposed start can drift forward day by day (it is derived from the
-     * sync state anchor, which moves for users with ingestion bounds); that must not discard the
-     * pull's failure count, skipped windows or pending close. A start before the stored range, or
-     * past its end, means the history domain was reset (e.g. the team now backfills more days):
-     * the old pull and its skips are discarded.
+     * sync state anchor, which moves for users with ingestion bounds), and backward by a few hours
+     * when the device time zone changes; neither may discard the pull's failure count, skipped
+     * windows or pending close. A start a day or more before the stored range, or past its end,
+     * means the history domain was reset (e.g. the team now backfills more days): the old pull and
+     * its skips are discarded.
      *
      * @throws UploadFailure if registration fails recoverably (e.g. offline, 5xx).
      */
     suspend fun begin(type: BackfillType, rangeStart: Instant, rangeEnd: Instant): HistoricalPull {
         var pull = storage.get(type)
-            ?.takeIf { !rangeStart.isBefore(it.rangeStart) && rangeStart.isBefore(it.rangeEnd) }
+            ?.takeIf { !rangeStart.isBefore(it.rangeStart.minus(BACKWARD_DRIFT_TOLERANCE)) && rangeStart.isBefore(it.rangeEnd) }
             ?: HistoricalPull(rangeStart, rangeEnd, newIdempotencyKey()).also { storage.set(type, it) }
 
         if (pull.pullId == null && !pull.closePending) {
@@ -174,6 +175,11 @@ class HistoricalPullTracker(
     /** The final historical upload succeeded, or the stage was otherwise closed. */
     fun complete(type: BackfillType) {
         storage.set(type, null)
+    }
+
+    /** Forget all pulls, e.g. when the sync progress is reset on disconnect. */
+    fun reset() {
+        BackfillType.values().forEach { storage.set(it, null) }
     }
 
     /**
@@ -252,6 +258,9 @@ class HistoricalPullTracker(
 
     companion object {
         const val SKIP_THRESHOLD = 3
+
+        /** Below a day, so that backfilling one more day still resets the pull. */
+        private val BACKWARD_DRIFT_TOLERANCE: java.time.Duration = java.time.Duration.ofHours(23)
 
         private val irrecoverableStatusCodes = setOf(400, 413, 422)
 

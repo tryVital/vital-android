@@ -94,6 +94,25 @@ class HistoricalPullTrackerTests {
     }
 
     @Test
+    fun `time zone change keeps the pull`() = runBlocking {
+        val first = tracker.begin(type, start, end)
+        val shifted = tracker.begin(type, start.minusSeconds(9 * 3600), end)
+
+        assertEquals(first.idempotencyKey, shifted.idempotencyKey)
+        assertEquals(start, shifted.rangeStart)
+    }
+
+    @Test
+    fun `reset forgets all pulls`() = runBlocking {
+        tracker.begin(type, start, end)
+        tracker.begin(BackfillType.SLEEP, start, end)
+        tracker.reset()
+
+        assertNull(storage.get(type))
+        assertNull(storage.get(BackfillType.SLEEP))
+    }
+
+    @Test
     fun `start past the stored range resets the pull`() = runBlocking {
         val first = tracker.begin(type, start, end)
         val second = tracker.begin(type, end, end.plusSeconds(86400))
