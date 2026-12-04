@@ -35,7 +35,7 @@ data class UserSDKHistoricalStageBeginResponse(
  * A historical window the SDK skipped after repeated irrecoverable upload failures.
  *
  * [errorType] must be one of the values the backend accepts:
- * `http_400`, `http_413`, `http_422` or `encoding`.
+ * `http_400`, `http_413`, `http_422`, `encoding` or `sdk_read_error`.
  */
 // @VitalPrivateApi
 @JsonClass(generateAdapter = true)

@@ -42,6 +42,7 @@ import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncStatus
 import io.tryvital.vitalhealthcore.workers.LocalSyncState
 import io.tryvital.vitalhealthcore.workers.HistoricalFailureOutcome
 import io.tryvital.vitalhealthcore.workers.HistoricalPull
+import io.tryvital.vitalhealthcore.workers.HistoricalReadFailure
 import io.tryvital.vitalhealthcore.model.backfillType
 import io.tryvital.vitalhealthcore.records.UploadFailure
 import kotlinx.coroutines.CancellationException
@@ -475,16 +476,21 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
 
         // TODO: Chunk by days
         val allData = mutableListOf<ProcessedResourceData>()
-        allData += readResourceByTimeRange(
-            resource = input.resource,
-            startTime = start,
-            endTime = end,
-            stage = stage,
-            timeZone = timeZone,
-            reader = recordReader,
-            processor = recordProcessor,
-            processorOptions = processorOptions,
-        )
+        allData += try {
+            readResourceByTimeRange(
+                resource = input.resource,
+                startTime = start,
+                endTime = end,
+                stage = stage,
+                timeZone = timeZone,
+                reader = recordReader,
+                processor = recordProcessor,
+                processorOptions = processorOptions,
+            )
+        } catch (exc: IllegalArgumentException) {
+            // The store rejected the request as invalid. This repeats on every retry.
+            if (stage == DataStage.Historical) throw HistoricalReadFailure(exc) else throw exc
+        }
 
         var tokenToStore: String? = null
 

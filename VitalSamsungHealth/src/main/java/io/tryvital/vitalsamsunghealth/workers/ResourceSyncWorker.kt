@@ -19,6 +19,8 @@ import com.samsung.android.sdk.health.data.response.DataResponse
 import io.tryvital.client.VitalClient
 import io.tryvital.vitalhealthcore.workers.HistoricalFailureOutcome
 import io.tryvital.vitalhealthcore.workers.HistoricalPull
+import io.tryvital.vitalhealthcore.workers.HistoricalReadFailure
+import com.samsung.android.sdk.health.data.error.InvalidRequestException
 import io.tryvital.vitalhealthcore.model.backfillType
 import io.tryvital.vitalhealthcore.records.UploadFailure
 import io.tryvital.client.services.data.DataStage
@@ -494,16 +496,23 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
 
         // TODO: Chunk by days
         val allData = mutableListOf<ProcessedResourceData>()
-        allData += readResourceByTimeRange(
-            resource = input.resource,
-            startTime = start,
-            endTime = end,
-            stage = stage,
-            timeZone = timeZone,
-            reader = recordReader,
-            processor = recordProcessor,
-            processorOptions = processorOptions,
-        )
+        allData += try {
+            readResourceByTimeRange(
+                resource = input.resource,
+                startTime = start,
+                endTime = end,
+                stage = stage,
+                timeZone = timeZone,
+                reader = recordReader,
+                processor = recordProcessor,
+                processorOptions = processorOptions,
+            )
+        } catch (exc: InvalidRequestException) {
+            // The store rejected the request as invalid. This repeats on every retry.
+            if (stage == DataStage.Historical) throw HistoricalReadFailure(exc) else throw exc
+        } catch (exc: IllegalArgumentException) {
+            if (stage == DataStage.Historical) throw HistoricalReadFailure(exc) else throw exc
+        }
 
         val mergedData = allData.merged()
         // We always make a POST request in DataStage.Historical, even if there is no data, so that

@@ -9,6 +9,7 @@ import io.tryvital.vitalhealthcore.workers.HistoricalFailureOutcome
 import io.tryvital.vitalhealthcore.workers.HistoricalPull
 import io.tryvital.vitalhealthcore.workers.HistoricalPullStorage
 import io.tryvital.vitalhealthcore.workers.HistoricalPullTracker
+import io.tryvital.vitalhealthcore.workers.HistoricalReadFailure
 import io.tryvital.vitalhealthcore.workers.HistoricalStageRegistrar
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -161,6 +162,17 @@ class HistoricalPullTrackerTests {
         val wrapped = IllegalArgumentException("Unable to convert X to RequestBody", JsonEncodingException("bad"))
 
         assertEquals(HistoricalFailureOutcome.Counted(1), tracker.recordFailure(type, pull, wrapped))
+    }
+
+    @Test
+    fun `invalid read requests are irrecoverable as sdk_read_error`() = runBlocking {
+        var pull = tracker.begin(type, start, end)
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD) {
+            tracker.recordFailure(type, pull, HistoricalReadFailure(IllegalArgumentException("bad range")))
+            pull = storage.get(type)!!
+        }
+
+        assertEquals("sdk_read_error", storage.get(type)!!.skippedWindows.single().errorType)
     }
 
     @Test

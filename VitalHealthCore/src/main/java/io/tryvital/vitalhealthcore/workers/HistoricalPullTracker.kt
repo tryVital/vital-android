@@ -50,6 +50,15 @@ fun interface HistoricalStageRegistrar {
     suspend fun register(body: UserSDKHistoricalStageBeginBody): String?
 }
 
+/**
+ * The health data store rejected a historical read as invalid, e.g. Health Connect's
+ * `IllegalArgumentException` or Samsung Health's `InvalidRequestException`. Such failures repeat on
+ * every retry, so they count towards skipping the window (reported as `sdk_read_error`).
+ *
+ * Transient read failures (service unavailable, rate limits, etc) must not be wrapped in this.
+ */
+class HistoricalReadFailure(cause: Throwable) : Exception(cause.message, cause)
+
 sealed class HistoricalFailureOutcome {
     /** Transient (offline, 5xx, auth, read failure, etc). Retry later; not counted. */
     object Recoverable : HistoricalFailureOutcome()
@@ -75,7 +84,8 @@ sealed class HistoricalFailureOutcome {
  *   returned pull ID on every historical upload.
  * - Coded 409s (pull superseded, stage not registered, idempotency key conflict) rotate the key, so
  *   the next attempt re-registers. They are not counted as failures.
- * - The same window failing irrecoverably [SKIP_THRESHOLD] times is skipped, and reported in
+ * - The same window failing irrecoverably (HTTP 400/413/422, payload encoding, or
+ *   [HistoricalReadFailure]) [SKIP_THRESHOLD] times is skipped, and reported in
  *   `skipped_windows` on the final upload (only for a tracked pull).
  *
  * When the backend returns no pull ID, uploads carry no pull metadata, i.e., the legacy behavior.
@@ -171,6 +181,7 @@ class HistoricalPullTracker(
         val errorType = when {
             failure != null && failure.statusCode in irrecoverableStatusCodes -> "http_${failure.statusCode}"
             error.isEncodingError() -> "encoding"
+            generateSequence(error) { it.cause }.any { it is HistoricalReadFailure } -> "sdk_read_error"
             else -> return HistoricalFailureOutcome.Recoverable
         }
 
