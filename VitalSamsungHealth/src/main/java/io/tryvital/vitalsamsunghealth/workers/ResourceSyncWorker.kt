@@ -402,10 +402,14 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
 
         val lastChangeSync = state.lastChangeSync
         if (lastChangeSync == null) {
-            vitalLogger.info { "${input.resource}: missing change-time watermark; fallback to historical backfill" }
+            // Only reachable with sync state from an older SDK version (see
+            // `migrateChangeTimeSyncState`). Re-baseline from the historical start, as daily data:
+            // the historical stage of this resource is already done, so this must not look like a
+            // new (untracked) historical stage to the backend.
+            vitalLogger.info { "${input.resource}: missing change-time watermark; re-baseline as daily" }
             val changeTimeAnchor = Instant.now()
             return genericBackfill(
-                stage = DataStage.Historical,
+                stage = DataStage.Daily,
                 start = state.start,
                 end = recordTimeEnd,
                 lastChangeSync = changeTimeAnchor,
