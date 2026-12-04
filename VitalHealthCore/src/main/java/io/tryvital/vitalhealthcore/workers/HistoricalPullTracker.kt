@@ -35,6 +35,8 @@ data class HistoricalPull(
     val irrecoverableFailures: Int = 0,
     /** The window has been skipped; only the empty final ("close") upload remains. */
     val closePending: Boolean = false,
+    /** Consecutive irrecoverable failures of the close upload. */
+    val closeFailures: Int = 0,
 )
 
 interface HistoricalPullStorage {
@@ -98,15 +100,18 @@ class HistoricalPullTracker(
     /**
      * Load the pull of [type], or start a new one. Registers it with the backend if needed.
      *
-     * A stored pull is reused as long as its [HistoricalPull.rangeStart] is unchanged, so the range
-     * stays frozen across attempts. A changed start means the history domain was reset, e.g. the
-     * team changed the number of days to backfill; the old pull and its skips are discarded.
+     * The stored pull and its frozen range are reused while the proposed [rangeStart] stays within
+     * the stored range. The proposed start can drift forward day by day (it is derived from the
+     * sync state anchor, which moves for users with ingestion bounds); that must not discard the
+     * pull's failure count, skipped windows or pending close. A start before the stored range, or
+     * past its end, means the history domain was reset (e.g. the team now backfills more days):
+     * the old pull and its skips are discarded.
      *
-     * @throws UploadFailure if registration fails, which is recoverable.
+     * @throws UploadFailure if registration fails recoverably (e.g. offline, 5xx).
      */
     suspend fun begin(type: BackfillType, rangeStart: Instant, rangeEnd: Instant): HistoricalPull {
         var pull = storage.get(type)
-            ?.takeIf { it.rangeStart == rangeStart }
+            ?.takeIf { !rangeStart.isBefore(it.rangeStart) && rangeStart.isBefore(it.rangeEnd) }
             ?: HistoricalPull(rangeStart, rangeEnd, newIdempotencyKey()).also { storage.set(type, it) }
 
         if (pull.pullId == null && !pull.closePending) {
@@ -141,6 +146,14 @@ class HistoricalPullTracker(
                     storage.set(type, current)
                     continue
                 }
+
+                if (failure.isDeterministicClientError) {
+                    // Registration would fail the same way on every retry. Rather than stalling the
+                    // historical stage (which never needed registration before), continue untracked.
+                    logger.info { "HistoricalPull($type): registration rejected (${failure.statusCode}); continuing untracked" }
+                    return current
+                }
+
                 throw failure
             }
         }
@@ -158,9 +171,36 @@ class HistoricalPullTracker(
     /** Metadata for the empty final upload that closes a skipped window. */
     fun closeChunkInfo(pull: HistoricalPull): UploadChunkInfo = chunkInfo(pull, isFinalChunk = true)
 
-    /** The final historical upload succeeded. */
+    /** The final historical upload succeeded, or the stage was otherwise closed. */
     fun complete(type: BackfillType) {
         storage.set(type, null)
+    }
+
+    /**
+     * The close upload of a skipped window failed.
+     *
+     * @return `true` if the close should be dropped: the pull is gone (coded 409), or the close
+     * failed irrecoverably [SKIP_THRESHOLD] times (e.g. the backend rejects the time zone). The
+     * caller then moves on to the incremental stage without it. `false`: retry the close later.
+     */
+    fun recordCloseFailure(type: BackfillType, pull: HistoricalPull, failure: UploadFailure): Boolean {
+        if (failure.statusCode == 409 && failure.errorType in reregisterErrorTypes) {
+            logger.info { "HistoricalPull($type): dropping close: ${failure.errorType}" }
+            return true
+        }
+
+        if (failure.statusCode !in irrecoverableStatusCodes) {
+            return false
+        }
+
+        val failures = pull.closeFailures + 1
+        if (failures >= SKIP_THRESHOLD) {
+            logger.info { "HistoricalPull($type): dropping close after $failures failures (${failure.statusCode})" }
+            return true
+        }
+
+        storage.set(type, pull.copy(closeFailures = failures))
+        return false
     }
 
     /**
@@ -195,7 +235,7 @@ class HistoricalPullTracker(
             startDate = pull.rangeStart,
             endDate = pull.rangeEnd,
             errorType = errorType,
-            errorDetails = (failure?.body ?: error.toString()).truncateCodePoints(1024),
+            errorDetails = (failure?.body ?: error.describeWithoutPayload()).truncateCodePoints(1024),
         )
 
         storage.set(
@@ -227,6 +267,22 @@ class HistoricalPullTracker(
 
 private val BackfillType.jsonName: String
     get() = BackfillType::class.java.getField(name).getAnnotation(com.squareup.moshi.Json::class.java)?.name ?: name.lowercase()
+
+/**
+ * 4xx responses that repeat on every retry. Excludes auth (401/403), timeouts (408),
+ * conflicts (409, handled separately) and rate limiting (429).
+ */
+private val UploadFailure.isDeterministicClientError: Boolean
+    get() = statusCode in 400..499 && statusCode !in setOf(401, 403, 408, 409, 429)
+
+/**
+ * The innermost cause's type and message. Retrofit's converter error message embeds the payload's
+ * `toString()`, i.e. health data, which must not end up in `error_details` or the logs.
+ */
+private fun Throwable.describeWithoutPayload(): String {
+    val root = generateSequence(this) { it.cause }.last()
+    return "${root::class.java.simpleName}: ${root.message?.takeUnless { it.startsWith("Unable to convert") } ?: ""}"
+}
 
 private fun Throwable.findUploadFailure(): UploadFailure? =
     generateSequence(this) { it.cause }.filterIsInstance<UploadFailure>().firstOrNull()

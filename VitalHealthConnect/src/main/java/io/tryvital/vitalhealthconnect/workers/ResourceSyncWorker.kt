@@ -333,6 +333,9 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         val type = input.resource.wrapped.backfillType
         val tracker = manager.historicalPullTracker
 
+        // Taken before the close upload, so that a failure here leaves the pull intact.
+        val changesToken = captureAnchorChangesToken()
+
         try {
             uploadResources(
                 emptyResourceData(input.resource),
@@ -345,13 +348,15 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
                 chunk = tracker.closeChunkInfo(pull),
             )
         } catch (exc: UploadFailure) {
-            // A coded 409 means the pull is gone; drop the close. Otherwise retry later.
-            if (exc.statusCode != 409) throw exc
-            vitalLogger.info { "${input.resource}: dropped historical close: ${exc.errorType}" }
+            // Drop the close if the pull is gone, or it keeps failing irrecoverably.
+            // Otherwise, retry only the close on the next sync.
+            if (!tracker.recordCloseFailure(type, pull, exc)) throw exc
         }
 
+        // Leave the historical stage before forgetting the pull, so an interruption in between
+        // cannot re-register and re-run a stage that has been closed.
+        setIncremental(token = changesToken)
         tracker.complete(type)
-        setIncremental(token = captureAnchorChangesToken())
     }
 
     private suspend fun incrementalBackfill(

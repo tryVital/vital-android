@@ -85,12 +85,79 @@ class HistoricalPullTrackerTests {
     }
 
     @Test
-    fun `changed start resets the pull`() = runBlocking {
+    fun `earlier start resets the pull`() = runBlocking {
         val first = tracker.begin(type, start, end)
-        val second = tracker.begin(type, start.plusSeconds(86400), end)
+        val second = tracker.begin(type, start.minusSeconds(86400), end)
 
         assertNotEquals(first.idempotencyKey, second.idempotencyKey)
         assertEquals(2, registrar.calls.size)
+    }
+
+    @Test
+    fun `start past the stored range resets the pull`() = runBlocking {
+        val first = tracker.begin(type, start, end)
+        val second = tracker.begin(type, end, end.plusSeconds(86400))
+
+        assertNotEquals(first.idempotencyKey, second.idempotencyKey)
+    }
+
+    @Test
+    fun `start drifting forward keeps the pull and its failure count`() = runBlocking {
+        val pull = tracker.begin(type, start, end)
+        tracker.recordFailure(type, pull, UploadFailure(413, "too large"))
+
+        val drifted = tracker.begin(type, start.plusSeconds(86400), end.plusSeconds(86400))
+        assertEquals(pull.idempotencyKey, drifted.idempotencyKey)
+        assertEquals(start, drifted.rangeStart)
+        assertEquals(end, drifted.rangeEnd)
+        assertEquals(1, drifted.irrecoverableFailures)
+        assertEquals(1, registrar.calls.size)
+    }
+
+    @Test
+    fun `deterministic registration rejection continues untracked`() = runBlocking {
+        registrar.respond = { throw UploadFailure(400, "bad request") }
+        val pull = tracker.begin(type, start, end)
+
+        assertNull(pull.pullId)
+        assertNull(tracker.chunkInfo(pull, isFinalChunk = true).historicalPullId)
+    }
+
+    @Test(expected = UploadFailure::class)
+    fun `transient registration failure is thrown`(): Unit = runBlocking {
+        registrar.respond = { throw UploadFailure(503, "unavailable") }
+        tracker.begin(type, start, end)
+    }
+
+    @Test
+    fun `close is dropped on coded 409 or after repeated irrecoverable failures`() = runBlocking {
+        val pull = tracker.begin(type, start, end)
+
+        assertTrue(tracker.recordCloseFailure(type, pull, conflict("sdk_historical_pull_superseded")))
+        assertTrue("transient: retry", !tracker.recordCloseFailure(type, pull, UploadFailure(503, "")))
+        assertTrue("uncoded 409: retry", !tracker.recordCloseFailure(type, pull, UploadFailure(409, "{}")))
+
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD - 1) {
+            assertTrue(!tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(422, "bad time zone")))
+        }
+        assertTrue(tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(422, "bad time zone")))
+    }
+
+    @Test
+    fun `encoding error details do not include the payload`() = runBlocking {
+        var pull = tracker.begin(type, start, end)
+        val error = IllegalArgumentException(
+            "Unable to convert SummaryPayload(data=[secret health data]) to RequestBody",
+            JsonEncodingException("Numeric values must be finite, but was NaN"),
+        )
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD) {
+            tracker.recordFailure(type, pull, error)
+            pull = storage.get(type)!!
+        }
+
+        val details = storage.get(type)!!.skippedWindows.single().errorDetails
+        assertTrue(details, "secret" !in details)
+        assertTrue(details, details.contains("Numeric values must be finite"))
     }
 
     @Test
