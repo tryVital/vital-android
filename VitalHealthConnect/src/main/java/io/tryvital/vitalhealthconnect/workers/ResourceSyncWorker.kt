@@ -241,7 +241,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
 
         when (instruction) {
             is SyncInstruction.DoHistorical -> when (input.lane) {
-                SyncLane.Daily -> dailyLaneCatchUp(instruction, localSyncState, timeZone, processorOptions)
+                SyncLane.Daily -> dailyLaneCatchUp(instruction, timeZone, processorOptions)
                 SyncLane.Historical, null -> historicalBackfill(instruction, timeZone, processorOptions)
             }
 
@@ -294,18 +294,27 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
      * The daily lane while the historical stage is pending: upload the recent days as daily data,
      * so they are not held back by the historical stage. The sync state is left untouched; the
      * historical stage later covers the same range, and the backend deduplicates.
+     *
+     * The range is `[max(historical start, end - 7 days, last catch-up end), end)`: anchored to
+     * the end (i.e. now), not to the historical stage anchor, which can lie weeks back. The
+     * watermark keeps repeated syncs from re-uploading the same days while history is pending.
      */
     private suspend fun dailyLaneCatchUp(
         instruction: SyncInstruction.DoHistorical,
-        localSyncState: LocalSyncState,
         timeZone: TimeZone,
         processorOptions: ProcessorOptions,
     ) {
-        val start = maxOf(
-            instruction.start,
-            localSyncState.historicalStageAnchor.minus(SyncLane.DAILY_LANE_LOOKBACK_DAYS, ChronoUnit.DAYS),
-        )
         val end = instruction.end
+        val watermarkKey = "${input.resource.wrapped.syncStateKey}.dailyLaneEnd"
+        val watermark = sharedPreferences.getLong(watermarkKey, -1)
+            .takeIf { it >= 0 }
+            ?.let(Instant::ofEpochMilli)
+
+        val start = listOfNotNull(
+            instruction.start,
+            end.minus(SyncLane.DAILY_LANE_LOOKBACK_DAYS, ChronoUnit.DAYS),
+            watermark,
+        ).max()
 
         if (!start.isBefore(end)) {
             vitalLogger.info { "${input.resource}: daily lane: empty range" }
@@ -334,6 +343,10 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
                 userId = VitalClient.checkUserId(),
             )
         }
+
+        sharedPreferences.edit()
+            .putLong(watermarkKey, end.toEpochMilli())
+            .apply()
     }
 
     /**

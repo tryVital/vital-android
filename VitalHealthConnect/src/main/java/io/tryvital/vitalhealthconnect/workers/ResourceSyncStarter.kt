@@ -203,16 +203,19 @@ internal class ResourceSyncStarter(appContext: Context, workerParams: WorkerPara
             // Daily lane of every resource first, so recent data is never held back by a slow
             // or failing historical backfill, and the deadline cuts into history rather than
             // recent data.
-            for (resource in prioritizedResources) {
-                runResourceSyncWorker(resource, SyncLane.Daily)
-            }
-
+            // The daily lane does not change the sync stage, so this can be decided upfront.
             val historicalResources = prioritizedResources.filter {
                 manager.sharedPreferences.isHistoricalStagePending(it)
-            }
-            finishedResources += prioritizedResources - historicalResources.toSet()
+            }.toSet()
 
-            for (resource in historicalResources) {
+            for (resource in prioritizedResources) {
+                runResourceSyncWorker(resource, SyncLane.Daily)
+                if (resource !in historicalResources) {
+                    finishedResources += resource
+                }
+            }
+
+            for (resource in prioritizedResources.filter { it in historicalResources }) {
                 runResourceSyncWorker(resource, SyncLane.Historical)
                 finishedResources += resource
             }
