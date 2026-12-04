@@ -14,6 +14,7 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.adapters.PolymorphicJsonAdapterFactory
 import io.tryvital.client.VitalClient
 import io.tryvital.client.services.data.DataStage
+import io.tryvital.client.services.data.UploadChunkInfo
 import io.tryvital.client.utils.InstantJsonAdapter
 import io.tryvital.client.utils.VitalLogger
 import io.tryvital.vitalhealthconnect.HealthConnectClientProvider
@@ -39,6 +40,12 @@ import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncID
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncStatus
 import io.tryvital.vitalhealthcore.workers.LocalSyncState
+import io.tryvital.vitalhealthcore.workers.HistoricalFailureOutcome
+import io.tryvital.vitalhealthcore.workers.HistoricalPull
+import io.tryvital.vitalhealthcore.ext.redactedStackTrace
+import io.tryvital.vitalhealthcore.workers.HistoricalReadFailure
+import io.tryvital.vitalhealthcore.model.backfillType
+import io.tryvital.vitalhealthcore.records.UploadFailure
 import kotlinx.coroutines.CancellationException
 import java.time.Instant
 import java.util.TimeZone
@@ -171,7 +178,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             syncProgressStore.recordSync(
                 syncID,
                 SyncProgress.SyncStatus.error,
-                errorDetails = exc.stackTraceToString()
+                errorDetails = exc.redactedStackTrace()
             )
             throw exc
 
@@ -270,18 +277,88 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         return instruction to localSyncState
     }
 
+    /**
+     * The historical stage, tracked as an SDK historical pull when the backend supports it
+     * (see [HistoricalPullTracker]).
+     */
     private suspend fun historicalBackfill(
         state: SyncInstruction.DoHistorical,
         timeZone: TimeZone,
         processorOptions: ProcessorOptions,
     ) {
-        genericBackfill(
-            stage = DataStage.Historical,
-            start = state.start,
-            end = state.end,
-            timeZone = timeZone,
-            processorOptions = processorOptions,
-        )
+        val type = input.resource.wrapped.backfillType
+        val tracker = manager.historicalPullTracker
+        val pull = tracker.begin(type, state.start, state.end)
+
+        if (pull.closePending) {
+            return closeSkippedHistoricalStage(pull, timeZone)
+        }
+
+        try {
+            genericBackfill(
+                stage = DataStage.Historical,
+                start = state.start,
+                end = state.end,
+                timeZone = timeZone,
+                processorOptions = processorOptions,
+                chunk = tracker.chunkInfo(pull, isFinalChunk = true),
+                // The pull range is frozen at registration, and must be reported consistently.
+                reportedRange = pull.rangeStart to pull.rangeEnd,
+            )
+            tracker.complete(type)
+
+        } catch (exc: CancellationException) {
+            // e.g. the shortService FGS deadline. Never counted as a failure.
+            throw exc
+
+        } catch (exc: Throwable) {
+            when (val outcome = tracker.recordFailure(type, pull, exc)) {
+                HistoricalFailureOutcome.Skip -> {
+                    // Not `$exc`: Retrofit's encoding error message embeds the payload (health data).
+                    vitalLogger.info { "${input.resource}: historical stage skipped: ${exc::class.java.simpleName}" }
+                    closeSkippedHistoricalStage(tracker.begin(type, pull.rangeStart, pull.rangeEnd), timeZone)
+                }
+                else -> {
+                    vitalLogger.info { "${input.resource}: historical stage failed ($outcome)" }
+                    throw exc
+                }
+            }
+        }
+    }
+
+    /**
+     * Close a skipped historical window: an empty final upload carrying the skipped windows,
+     * then move on to the incremental stage. If the upload fails, only this upload is retried
+     * on the next sync (until it succeeds), never the read.
+     */
+    private suspend fun closeSkippedHistoricalStage(pull: HistoricalPull, timeZone: TimeZone) {
+        val type = input.resource.wrapped.backfillType
+        val tracker = manager.historicalPullTracker
+
+        // Taken before the close upload, so that a failure here leaves the pull intact.
+        val changesToken = captureAnchorChangesToken()
+
+        try {
+            uploadResources(
+                emptyResourceData(input.resource),
+                uploader = recordUploader,
+                stage = DataStage.Historical,
+                start = pull.rangeStart,
+                end = pull.rangeEnd,
+                timeZoneId = timeZone.id,
+                userId = VitalClient.checkUserId(),
+                chunk = tracker.closeChunkInfo(pull),
+            )
+        } catch (exc: UploadFailure) {
+            // Retry only the close on the next sync, re-registering first if the pull was superseded.
+            tracker.recordCloseFailure(type, pull, exc)
+            throw exc
+        }
+
+        // Leave the historical stage before forgetting the pull, so an interruption in between
+        // cannot re-register and re-run a stage that has been closed.
+        setIncremental(token = changesToken)
+        tracker.complete(type)
     }
 
     private suspend fun incrementalBackfill(
@@ -388,27 +465,17 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         end: Instant,
         timeZone: TimeZone,
         processorOptions: ProcessorOptions,
+        chunk: UploadChunkInfo = UploadChunkInfo.Final,
+        reportedRange: Pair<Instant, Instant>? = null,
     ) {
         val userId = VitalClient.checkUserId()
         val client = healthConnectClientProvider.getHealthConnectClient(applicationContext)
 
-        val anchorChangesToken = if (useRecordChangesForIncrementalBackfill) {
-            val recordTypesToMonitor = recordTypesToMonitor()
-            val token = client.getChangesToken(ChangesTokenRequest(recordTypes = recordTypesToMonitor))
-
-            sharedPreferences.edit()
-                .putStringSet(
-                    input.resource.wrapped.monitoringTypesKey,
-                    recordTypesToMonitor.toSimpleNameSet()
-                )
-                .apply()
-
-            token
-        } else null
+        val anchorChangesToken = captureAnchorChangesToken()
 
         val (stageStart, stageEnd) = when (stage) {
             // Historical stage must pass the same start ..< end throughout all the chunks.
-            DataStage.Historical -> Pair(start, end)
+            DataStage.Historical -> reportedRange ?: Pair(start, end)
             DataStage.Daily -> Pair(null, null)
         }
 
@@ -416,16 +483,21 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
 
         // TODO: Chunk by days
         val allData = mutableListOf<ProcessedResourceData>()
-        allData += readResourceByTimeRange(
-            resource = input.resource,
-            startTime = start,
-            endTime = end,
-            stage = stage,
-            timeZone = timeZone,
-            reader = recordReader,
-            processor = recordProcessor,
-            processorOptions = processorOptions,
-        )
+        allData += try {
+            readResourceByTimeRange(
+                resource = input.resource,
+                startTime = start,
+                endTime = end,
+                stage = stage,
+                timeZone = timeZone,
+                reader = recordReader,
+                processor = recordProcessor,
+                processorOptions = processorOptions,
+            )
+        } catch (exc: IllegalArgumentException) {
+            // The store rejected the request as invalid. This repeats on every retry.
+            if (stage == DataStage.Historical) throw HistoricalReadFailure(exc) else throw exc
+        }
 
         var tokenToStore: String? = null
 
@@ -470,10 +542,32 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
                 end = stageEnd,
                 timeZoneId = timeZone.id,
                 userId = userId,
+                chunk = chunk,
             )
         }
 
         setIncremental(token = tokenToStore)
+    }
+
+    /**
+     * Get a changes token for the record types this resource monitors, if it uses record changes
+     * for incremental sync. Taken before reading, so the token covers anything written during the read.
+     */
+    private suspend fun captureAnchorChangesToken(): String? {
+        if (!useRecordChangesForIncrementalBackfill) return null
+
+        val client = healthConnectClientProvider.getHealthConnectClient(applicationContext)
+        val recordTypesToMonitor = recordTypesToMonitor()
+        val token = client.getChangesToken(ChangesTokenRequest(recordTypes = recordTypesToMonitor))
+
+        sharedPreferences.edit()
+            .putStringSet(
+                input.resource.wrapped.monitoringTypesKey,
+                recordTypesToMonitor.toSimpleNameSet()
+            )
+            .apply()
+
+        return token
     }
 
     private fun monitoringRecordTypes(): Set<String> {

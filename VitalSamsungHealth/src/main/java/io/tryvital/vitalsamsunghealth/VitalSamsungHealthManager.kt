@@ -41,6 +41,9 @@ import io.tryvital.vitalsamsunghealth.records.*
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgressReporter
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgressStore
+import io.tryvital.vitalhealthcore.workers.HistoricalPullTracker
+import io.tryvital.vitalhealthcore.workers.SharedPreferencesHistoricalPullStorage
+import io.tryvital.vitalhealthcore.records.UploadFailure
 import io.tryvital.vitalsamsunghealth.workers.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -66,6 +69,22 @@ class VitalSamsungHealthManager private constructor(
     internal val syncProgressStore: SyncProgressStore,
 ) {
     val sharedPreferences get() = vitalClient.sharedPreferences
+
+    @OptIn(VitalPrivateApi::class)
+    internal val historicalPullTracker: HistoricalPullTracker by lazy {
+        HistoricalPullTracker(
+            storage = SharedPreferencesHistoricalPullStorage(sharedPreferences, keyPrefix = "shealth"),
+            registrar = { body ->
+                val response = vitalClient.vitalPrivateService.sdkStartHistoricalStage(
+                    VitalClient.checkUserId(), ManualProviderSlug.SamsungHealth, body
+                )
+                if (!response.isSuccessful) {
+                    throw UploadFailure(response.code(), response.errorBody()?.string() ?: "empty body")
+                }
+                response.body()?.historicalPullId
+            },
+        )
+    }
     private val permissionMutex = Mutex()
     private val connectionMutex = Mutex()
 
@@ -182,6 +201,7 @@ class VitalSamsungHealthManager private constructor(
             editor.remove(UnSecurePrefKeys.monitoringTypesKey(resource))
         }
         editor.apply()
+        historicalPullTracker.reset()
         localSyncStateManager.setPersistedLocalSyncState(null)
     }
 

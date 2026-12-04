@@ -14,6 +14,8 @@ import io.tryvital.client.services.data.ManualProviderRequest
 import io.tryvital.client.services.data.ManualProviderResponse
 import io.tryvital.client.services.data.SummaryPayload
 import io.tryvital.client.services.data.TimeseriesPayload
+import io.tryvital.client.services.data.UserSDKHistoricalStageBeginBody
+import io.tryvital.client.services.data.UserSDKHistoricalStageBeginResponse
 import io.tryvital.client.services.data.UserSDKSyncStateBody
 import io.tryvital.client.services.data.UserSDKSyncStateResponse
 import okhttp3.RequestBody
@@ -33,6 +35,18 @@ interface VitalPrivateService {
         @Path("provider") provider: ManualProviderSlug,
         @Body body: UserSDKSyncStateBody
     ): UserSDKSyncStateResponse
+
+    /**
+     * The body is the JSON literal `null` when the backend does not register a tracked pull,
+     * e.g. an older backend, or the SDK version is not opted in to SDK historical progress.
+     */
+    @VitalPrivateApi
+    @POST("user/{user_id}/sdk_start_historical_stage/{provider}")
+    suspend fun sdkStartHistoricalStage(
+        @Path("user_id") userId: String,
+        @Path("provider") provider: ManualProviderSlug,
+        @Body body: UserSDKHistoricalStageBeginBody,
+    ): Response<UserSDKHistoricalStageBeginResponse?>
 
     @VitalPrivateApi
     @POST("link/provider/manual/{provider}")
