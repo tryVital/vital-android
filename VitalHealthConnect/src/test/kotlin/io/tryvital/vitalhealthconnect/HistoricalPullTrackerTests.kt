@@ -135,12 +135,18 @@ class HistoricalPullTrackerTests {
     }
 
     @Test
-    fun `deterministic registration rejection continues untracked`() = runBlocking {
+    fun `rejected registration is thrown and retried on the next attempt`() = runBlocking {
         registrar.respond = { throw UploadFailure(400, "bad request") }
-        val pull = tracker.begin(type, start, end)
+        repeat(2) {
+            try {
+                tracker.begin(type, start, end)
+                error("expected UploadFailure")
+            } catch (_: UploadFailure) {}
+        }
+        assertEquals(2, registrar.calls.size)
 
-        assertNull(pull.pullId)
-        assertNull(tracker.chunkInfo(pull, isFinalChunk = true).historicalPullId)
+        registrar.respond = { "pull-1" }
+        assertEquals("pull-1", tracker.begin(type, start, end).pullId)
     }
 
     @Test(expected = UploadFailure::class)
@@ -150,16 +156,23 @@ class HistoricalPullTrackerTests {
     }
 
     @Test
-    fun `close is dropped on coded 409 or after repeated irrecoverable failures`() = runBlocking {
-        val pull = tracker.begin(type, start, end)
-
-        assertTrue(tracker.recordCloseFailure(type, pull, conflict("sdk_historical_pull_superseded")))
-        assertTrue("transient: retry", !tracker.recordCloseFailure(type, pull, UploadFailure(503, "")))
-
-        repeat(HistoricalPullTracker.SKIP_THRESHOLD - 1) {
-            assertTrue(!tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(422, "bad time zone")))
+    fun `close failures are retried, and a coded 409 re-registers with a new key`() = runBlocking {
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD) {
+            tracker.recordFailure(type, tracker.begin(type, start, end), UploadFailure(413, "too large"))
         }
-        assertTrue(tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(422, "bad time zone")))
+        val closing = tracker.begin(type, start, end)
+        assertTrue(closing.closePending)
+
+        tracker.recordCloseFailure(type, closing, UploadFailure(422, "bad time zone"))
+        assertEquals("non-coded failure keeps the pull", closing, storage.get(type))
+
+        tracker.recordCloseFailure(type, closing, conflict("sdk_historical_pull_superseded"))
+        registrar.respond = { "pull-2" }
+        val reclosing = tracker.begin(type, start, end)
+        assertTrue(reclosing.closePending)
+        assertEquals("pull-2", reclosing.pullId)
+        assertNotEquals(closing.idempotencyKey, reclosing.idempotencyKey)
+        assertEquals("http_413", tracker.closeChunkInfo(reclosing).skippedWindows!!.single().errorType)
     }
 
     @Test
@@ -262,57 +275,33 @@ class HistoricalPullTrackerTests {
     }
 
     @Test
-    fun `repeated supersession continues untracked without re-registering`() = runBlocking {
-        repeat(HistoricalPullTracker.SKIP_THRESHOLD) {
+    fun `repeated supersession keeps re-registering and is never counted`() = runBlocking {
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD * 2) {
             val pull = tracker.begin(type, start, end)
+            assertEquals("pull-1", pull.pullId)
             assertEquals(HistoricalFailureOutcome.Reregister, tracker.recordFailure(type, pull, conflict("sdk_historical_pull_superseded")))
         }
-        val calls = registrar.calls.size
 
         val pull = tracker.begin(type, start, end)
-        assertTrue(pull.untracked)
-        assertNull(pull.pullId)
-        assertNull(tracker.chunkInfo(pull, isFinalChunk = true).historicalPullId)
-        assertEquals("no more registrations", calls, registrar.calls.size)
+        assertEquals(HistoricalPullTracker.SKIP_THRESHOLD * 2 + 1, registrar.calls.size)
+        assertEquals(0, pull.irrecoverableFailures)
+        assertTrue(!pull.closePending)
         assertEquals("range stays frozen", start, pull.rangeStart)
     }
 
     @Test
-    fun `untracked pull superseded by another pull is skipped, not looped`() = runBlocking {
+    fun `a skipped window registers before its close`() = runBlocking {
+        registrar.respond = { null }
         repeat(HistoricalPullTracker.SKIP_THRESHOLD) {
-            tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded"))
+            tracker.recordFailure(type, tracker.begin(type, start, end), UploadFailure(400, "bad"))
         }
-        assertTrue(tracker.begin(type, start, end).untracked)
+        val calls = registrar.calls.size
 
-        // Another pull holds the resource, so untracked uploads keep getting coded 409s.
-        assertEquals(HistoricalFailureOutcome.Counted(1), tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded")))
-        assertEquals(HistoricalFailureOutcome.Counted(2), tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded")))
-        assertEquals(HistoricalFailureOutcome.Skip, tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded")))
-
+        registrar.respond = { "pull-1" }
         val closing = tracker.begin(type, start, end)
-        assertTrue(closing.closePending)
-        assertTrue(closing.skippedWindows.isEmpty())
-        assertNull(tracker.closeChunkInfo(closing).skippedWindows)
-        // The close then hits the same coded 409, and is dropped.
-        assertTrue(tracker.recordCloseFailure(type, closing, conflict("sdk_historical_pull_superseded")))
-    }
-
-    @Test
-    fun `rejected registration is not retried for the pull`() = runBlocking {
-        registrar.respond = { throw UploadFailure(400, "bad request") }
-        tracker.begin(type, start, end)
-        tracker.begin(type, start, end)
-
-        assertEquals(1, registrar.calls.size)
-    }
-
-    @Test
-    fun `uncoded 409 on close counts towards dropping it`() = runBlocking {
-        val pull = tracker.begin(type, start, end)
-        repeat(HistoricalPullTracker.SKIP_THRESHOLD - 1) {
-            assertTrue(!tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(409, "{}")))
-        }
-        assertTrue(tracker.recordCloseFailure(type, storage.get(type)!!, UploadFailure(409, "{}")))
+        assertEquals(calls + 1, registrar.calls.size)
+        assertEquals("pull-1", closing.pullId)
+        assertEquals("http_400", tracker.closeChunkInfo(closing).skippedWindows!!.single().errorType)
     }
 
     @Test

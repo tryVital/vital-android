@@ -329,7 +329,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
     /**
      * Close a skipped historical window: an empty final upload carrying the skipped windows,
      * then move on to the incremental stage. If the upload fails, only this upload is retried
-     * on the next sync, never the read.
+     * on the next sync (until it succeeds), never the read.
      */
     private suspend fun closeSkippedHistoricalStage(pull: HistoricalPull, timeZone: TimeZone) {
         val type = input.resource.wrapped.backfillType
@@ -350,9 +350,9 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
                 chunk = tracker.closeChunkInfo(pull),
             )
         } catch (exc: UploadFailure) {
-            // Drop the close if the pull is gone, or it keeps failing irrecoverably.
-            // Otherwise, retry only the close on the next sync.
-            if (!tracker.recordCloseFailure(type, pull, exc)) throw exc
+            // Retry only the close on the next sync, re-registering first if the pull was superseded.
+            tracker.recordCloseFailure(type, pull, exc)
+            throw exc
         }
 
         // Leave the historical stage before forgetting the pull, so an interruption in between

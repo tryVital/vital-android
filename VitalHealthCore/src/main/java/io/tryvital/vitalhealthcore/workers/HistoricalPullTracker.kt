@@ -35,15 +35,6 @@ data class HistoricalPull(
     val irrecoverableFailures: Int = 0,
     /** The window has been skipped; only the empty final ("close") upload remains. */
     val closePending: Boolean = false,
-    /** Consecutive irrecoverable failures of the close upload. */
-    val closeFailures: Int = 0,
-    /** Re-registrations caused by coded 409s on uploads. */
-    val reregistrations: Int = 0,
-    /**
-     * Gave up on tracking this pull: registration was rejected, or uploads kept being superseded.
-     * Uploads carry no pull metadata, and registration is not retried for this pull.
-     */
-    val untracked: Boolean = false,
 )
 
 interface HistoricalPullStorage {
@@ -72,7 +63,7 @@ sealed class HistoricalFailureOutcome {
     /** Transient (offline, 5xx, auth, read failure, etc). Retry later; not counted. */
     object Recoverable : HistoricalFailureOutcome()
 
-    /** The pull was superseded or not registered. Re-registered before the next attempt; not counted. */
+    /** The pull was superseded or not registered. Re-registered with a new key before the next attempt; not counted. */
     object Reregister : HistoricalFailureOutcome()
 
     /** Irrecoverable, but below the skip threshold. Retry later. */
@@ -90,14 +81,17 @@ sealed class HistoricalFailureOutcome {
  * single-window history.
  *
  * - Registers the stage via [HistoricalStageRegistrar] with an idempotency key, and echoes the
- *   returned pull ID on every historical upload.
+ *   returned pull ID on every historical upload. Registration failures are recoverable: like any
+ *   setup failure, they say nothing about the window's data, so they never count towards skipping.
  * - Coded 409s (pull superseded, stage not registered, idempotency key conflict) rotate the key, so
- *   the next attempt re-registers. They are not counted as failures.
+ *   the next attempt re-registers, and the latest registration wins. They are not counted.
  * - The same window failing irrecoverably (HTTP 400/413/422, payload encoding, or
  *   [HistoricalReadFailure]) [SKIP_THRESHOLD] times is skipped, and reported in
  *   `skipped_windows` on the final upload (only for a tracked pull).
  *
- * When the backend returns no pull ID, uploads carry no pull metadata, i.e., the legacy behavior.
+ * When the backend returns no pull ID, uploads carry no pull metadata, i.e., the legacy behavior,
+ * and the next attempt registers again. A skipped untracked window is still closed, without
+ * `skipped_windows`, which the backend accepts only for a tracked pull.
  */
 class HistoricalPullTracker(
     private val storage: HistoricalPullStorage,
@@ -122,7 +116,8 @@ class HistoricalPullTracker(
             ?.takeIf { !rangeStart.isBefore(it.rangeStart.minus(BACKWARD_DRIFT_TOLERANCE)) && rangeStart.isBefore(it.rangeEnd) }
             ?: HistoricalPull(rangeStart, rangeEnd, newIdempotencyKey()).also { storage.set(type, it) }
 
-        if (pull.pullId == null && !pull.closePending && !pull.untracked) {
+        // A skipped window registers too, so that its close reports the skip to the backend.
+        if (pull.pullId == null) {
             pull = register(type, pull)
         }
 
@@ -149,19 +144,11 @@ class HistoricalPullTracker(
                 return current
 
             } catch (failure: UploadFailure) {
-                if (attempt == 0 && failure.statusCode == 409 && failure.errorType in reregisterErrorTypes) {
+                if (failure.isCodedConflict) {
+                    // Rotate the key, so that neither this retry nor the next attempt reuses it.
                     current = current.copy(idempotencyKey = newIdempotencyKey(), pullId = null)
                     storage.set(type, current)
-                    continue
-                }
-
-                if (failure.isDeterministicClientError) {
-                    // Registration would fail the same way on every retry. Rather than stalling the
-                    // historical stage (which never needed registration before), continue untracked.
-                    logger.info { "HistoricalPull($type): registration rejected (${failure.statusCode}); continuing untracked" }
-                    current = current.copy(untracked = true)
-                    storage.set(type, current)
-                    return current
+                    if (attempt == 0) continue
                 }
 
                 throw failure
@@ -192,32 +179,15 @@ class HistoricalPullTracker(
     }
 
     /**
-     * The close upload of a skipped window failed.
-     *
-     * @return `true` if the close should be dropped: the pull is gone (coded 409), or the close
-     * failed irrecoverably [SKIP_THRESHOLD] times (e.g. the backend rejects the time zone). The
-     * caller then moves on to the incremental stage without it. `false`: retry the close later.
+     * The close upload of a skipped window failed. The close is retried on the next sync, and only
+     * the close: the window is never read again. A coded 409 means the backend no longer accepts
+     * the pull, so the next attempt registers a new one with a new key.
      */
-    fun recordCloseFailure(type: BackfillType, pull: HistoricalPull, failure: UploadFailure): Boolean {
-        if (failure.statusCode == 409 && failure.errorType in reregisterErrorTypes) {
-            logger.info { "HistoricalPull($type): dropping close: ${failure.errorType}" }
-            return true
+    fun recordCloseFailure(type: BackfillType, pull: HistoricalPull, failure: UploadFailure) {
+        if (failure.isCodedConflict) {
+            logger.info { "HistoricalPull($type): close rejected: ${failure.errorType}; will re-register" }
+            storage.set(type, pull.copy(idempotencyKey = newIdempotencyKey(), pullId = null))
         }
-
-        // An uncoded 409 is counted too: the close carries no data, so retrying it indefinitely
-        // cannot help.
-        if (failure.statusCode !in irrecoverableStatusCodes && failure.statusCode != 409) {
-            return false
-        }
-
-        val failures = pull.closeFailures + 1
-        if (failures >= SKIP_THRESHOLD) {
-            logger.info { "HistoricalPull($type): dropping close after $failures failures (${failure.statusCode})" }
-            return true
-        }
-
-        storage.set(type, pull.copy(closeFailures = failures))
-        return false
     }
 
     /**
@@ -229,28 +199,14 @@ class HistoricalPullTracker(
     fun recordFailure(type: BackfillType, pull: HistoricalPull, error: Throwable): HistoricalFailureOutcome {
         val failure = error.findUploadFailure()
 
-        val isCodedConflict = failure != null && failure.statusCode == 409 && failure.errorType in reregisterErrorTypes
-
-        if (isCodedConflict && !pull.untracked) {
-            val reregistrations = pull.reregistrations + 1
-
-            if (reregistrations >= SKIP_THRESHOLD) {
-                // Bound the loop of "superseded -> re-register -> superseded". Continue untracked:
-                // uploads report the frozen range without a pull ID. The backend accepts that only
-                // while our range matches the pull it holds for the resource; if another pull
-                // (e.g. from another device) holds it, the coded 409s now count towards skipping.
-                storage.set(type, pull.copy(pullId = null, untracked = true, reregistrations = reregistrations))
-                logger.info { "HistoricalPull($type): ${failure.errorType} $reregistrations times; continuing untracked" }
-            } else {
-                storage.set(type, pull.copy(idempotencyKey = newIdempotencyKey(), pullId = null, reregistrations = reregistrations))
-                logger.info { "HistoricalPull($type): ${failure.errorType}; will re-register" }
-            }
+        if (failure != null && failure.isCodedConflict) {
+            // e.g. another install registered a newer pull. Registering again supersedes it.
+            storage.set(type, pull.copy(idempotencyKey = newIdempotencyKey(), pullId = null))
+            logger.info { "HistoricalPull($type): ${failure.errorType}; will re-register" }
             return HistoricalFailureOutcome.Reregister
         }
 
         val errorType = when {
-            // Only for an untracked pull, which never reports skipped windows; the value is not sent.
-            isCodedConflict -> "http_409"
             failure != null && failure.statusCode in irrecoverableStatusCodes -> "http_${failure.statusCode}"
             error.isEncodingError() -> "encoding"
             generateSequence(error) { it.cause }.any { it is HistoricalReadFailure } -> "sdk_read_error"
@@ -273,8 +229,8 @@ class HistoricalPullTracker(
         storage.set(
             type,
             pull.copy(
-                skippedWindows = if (pull.untracked) pull.skippedWindows else
-                    (pull.skippedWindows + skipped).distinctBy { Triple(it.startDate, it.endDate, it.errorType) },
+                // Recorded even while untracked: the close registers again, and reports it if tracked.
+                skippedWindows = (pull.skippedWindows + skipped).distinctBy { Triple(it.startDate, it.endDate, it.errorType) },
                 irrecoverableFailures = 0,
                 closePending = true,
             )
@@ -291,12 +247,6 @@ class HistoricalPullTracker(
 
         private val irrecoverableStatusCodes = setOf(400, 413, 422)
 
-        private val reregisterErrorTypes = setOf(
-            "sdk_historical_pull_superseded",
-            "sdk_historical_stage_not_registered",
-            "idempotency_key_conflicted",
-        )
-
         private fun newIdempotencyKey() = UUID.randomUUID().toString()
     }
 }
@@ -304,12 +254,15 @@ class HistoricalPullTracker(
 private val BackfillType.jsonName: String
     get() = BackfillType::class.java.getField(name).getAnnotation(com.squareup.moshi.Json::class.java)?.name ?: name.lowercase()
 
-/**
- * 4xx responses that repeat on every retry. Excludes auth (401/403), timeouts (408),
- * conflicts (409, handled separately) and rate limiting (429).
- */
-private val UploadFailure.isDeterministicClientError: Boolean
-    get() = statusCode in 400..499 && statusCode !in setOf(401, 403, 408, 409, 429)
+/** Pull superseded, stage not registered, or idempotency key conflict: register again with a new key. */
+private val UploadFailure.isCodedConflict: Boolean
+    get() = statusCode == 409 && errorType in reregisterErrorTypes
+
+private val reregisterErrorTypes = setOf(
+    "sdk_historical_pull_superseded",
+    "sdk_historical_stage_not_registered",
+    "idempotency_key_conflicted",
+)
 
 /**
  * The innermost cause's type and message. Retrofit's converter error message embeds the payload's

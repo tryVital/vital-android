@@ -351,7 +351,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
     /**
      * Close a skipped historical window: an empty final upload carrying the skipped windows,
      * then move on to the incremental stage from [end]. If the upload fails, only this upload is
-     * retried on the next sync, never the read.
+     * retried on the next sync (until it succeeds), never the read.
      */
     private suspend fun closeSkippedHistoricalStage(pull: HistoricalPull, end: Instant, timeZone: TimeZone) {
         val type = input.resource.wrapped.backfillType
@@ -370,9 +370,9 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
                 chunk = tracker.closeChunkInfo(pull),
             )
         } catch (exc: UploadFailure) {
-            // Drop the close if the pull is gone, or it keeps failing irrecoverably.
-            // Otherwise, retry only the close on the next sync.
-            if (!tracker.recordCloseFailure(type, pull, exc)) throw exc
+            // Retry only the close on the next sync, re-registering first if the pull was superseded.
+            tracker.recordCloseFailure(type, pull, exc)
+            throw exc
         }
 
         // Leave the historical stage before forgetting the pull, so an interruption in between
@@ -407,7 +407,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             // Only reachable with sync state from an older SDK version (see
             // `migrateChangeTimeSyncState`). Re-baseline from the historical start, as daily data:
             // the historical stage of this resource is already done, so this must not look like a
-            // new (untracked) historical stage to the backend.
+            // new historical stage to the backend.
             vitalLogger.info { "${input.resource}: missing change-time watermark; re-baseline as daily" }
             val changeTimeAnchor = Instant.now()
             return genericBackfill(
