@@ -229,13 +229,16 @@ class HistoricalPullTracker(
     fun recordFailure(type: BackfillType, pull: HistoricalPull, error: Throwable): HistoricalFailureOutcome {
         val failure = error.findUploadFailure()
 
-        if (failure != null && failure.statusCode == 409 && failure.errorType in reregisterErrorTypes) {
+        val isCodedConflict = failure != null && failure.statusCode == 409 && failure.errorType in reregisterErrorTypes
+
+        if (isCodedConflict && !pull.untracked) {
             val reregistrations = pull.reregistrations + 1
 
             if (reregistrations >= SKIP_THRESHOLD) {
                 // Bound the loop of "superseded -> re-register -> superseded". Continue untracked:
-                // uploads report the frozen (registered) range without a pull ID, which the backend
-                // accepts; if it rejects them too, those failures count towards skipping as usual.
+                // uploads report the frozen range without a pull ID. The backend accepts that only
+                // while our range matches the pull it holds for the resource; if another pull
+                // (e.g. from another device) holds it, the coded 409s now count towards skipping.
                 storage.set(type, pull.copy(pullId = null, untracked = true, reregistrations = reregistrations))
                 logger.info { "HistoricalPull($type): ${failure.errorType} $reregistrations times; continuing untracked" }
             } else {
@@ -246,6 +249,8 @@ class HistoricalPullTracker(
         }
 
         val errorType = when {
+            // Only for an untracked pull, which never reports skipped windows; the value is not sent.
+            isCodedConflict -> "http_409"
             failure != null && failure.statusCode in irrecoverableStatusCodes -> "http_${failure.statusCode}"
             error.isEncodingError() -> "encoding"
             generateSequence(error) { it.cause }.any { it is HistoricalReadFailure } -> "sdk_read_error"
@@ -268,7 +273,8 @@ class HistoricalPullTracker(
         storage.set(
             type,
             pull.copy(
-                skippedWindows = (pull.skippedWindows + skipped).distinctBy { Triple(it.startDate, it.endDate, it.errorType) },
+                skippedWindows = if (pull.untracked) pull.skippedWindows else
+                    (pull.skippedWindows + skipped).distinctBy { Triple(it.startDate, it.endDate, it.errorType) },
                 irrecoverableFailures = 0,
                 closePending = true,
             )

@@ -37,7 +37,7 @@ interface VitalPrivateService {
     ): UserSDKSyncStateResponse
 
     /**
-     * Returns `null` (an empty or `null` body) when the backend does not register a tracked pull,
+     * The body is the JSON literal `null` when the backend does not register a tracked pull,
      * e.g. an older backend, or the SDK version is not opted in to SDK historical progress.
      */
     @VitalPrivateApi

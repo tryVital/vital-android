@@ -278,6 +278,26 @@ class HistoricalPullTrackerTests {
     }
 
     @Test
+    fun `untracked pull superseded by another pull is skipped, not looped`() = runBlocking {
+        repeat(HistoricalPullTracker.SKIP_THRESHOLD) {
+            tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded"))
+        }
+        assertTrue(tracker.begin(type, start, end).untracked)
+
+        // Another pull holds the resource, so untracked uploads keep getting coded 409s.
+        assertEquals(HistoricalFailureOutcome.Counted(1), tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded")))
+        assertEquals(HistoricalFailureOutcome.Counted(2), tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded")))
+        assertEquals(HistoricalFailureOutcome.Skip, tracker.recordFailure(type, tracker.begin(type, start, end), conflict("sdk_historical_pull_superseded")))
+
+        val closing = tracker.begin(type, start, end)
+        assertTrue(closing.closePending)
+        assertTrue(closing.skippedWindows.isEmpty())
+        assertNull(tracker.closeChunkInfo(closing).skippedWindows)
+        // The close then hits the same coded 409, and is dropped.
+        assertTrue(tracker.recordCloseFailure(type, closing, conflict("sdk_historical_pull_superseded")))
+    }
+
+    @Test
     fun `rejected registration is not retried for the pull`() = runBlocking {
         registrar.respond = { throw UploadFailure(400, "bad request") }
         tracker.begin(type, start, end)
