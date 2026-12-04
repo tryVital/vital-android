@@ -1,6 +1,7 @@
 package io.tryvital.vitalhealthcore.workers
 
 import com.squareup.moshi.JsonClass
+import io.tryvital.client.services.data.BackgroundSyncFrequency
 import io.tryvital.client.services.data.UserSDKSyncStatus
 import io.tryvital.vitalhealthcore.model.RemappedVitalResource
 import java.time.Instant
@@ -15,6 +16,7 @@ data class LocalSyncState(
     val perDeviceActivityTS: Boolean,
     val expiresAt: Instant,
     val reportingInterval: Long? = null,
+    val backgroundSyncFrequency: BackgroundSyncFrequency? = null,
 ) {
     fun historicalStartDate(@Suppress("UNUSED_PARAMETER") resource: RemappedVitalResource): Instant {
         return historicalStageAnchor.minus(defaultDaysToBackfill, ChronoUnit.DAYS)

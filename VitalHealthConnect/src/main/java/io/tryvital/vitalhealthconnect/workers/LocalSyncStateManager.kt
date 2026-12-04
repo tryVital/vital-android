@@ -21,6 +21,8 @@ internal class LocalSyncStateManager(
     preferences: SharedPreferences,
 ) : LocalSyncStateProvider {
 
+    var onRemoteStateStored: (() -> Unit)? = null
+
     private val delegate = BaseLocalSyncStateManager(
         vitalClient = vitalClient,
         vitalLogger = vitalLogger,
@@ -41,6 +43,7 @@ internal class LocalSyncStateManager(
         },
         connectionPausedFactory = { ConnectionPaused() },
         connectionDestroyedFactory = { ConnectionDestroyed() },
+        onRemoteStateStored = { onRemoteStateStored?.invoke() },
     )
 
     override fun getPersistedLocalSyncState(): LocalSyncState? = delegate.getPersistedLocalSyncState()
