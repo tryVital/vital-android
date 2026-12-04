@@ -2,6 +2,7 @@ package io.tryvital.vitalsamsunghealth.workers
 
 import android.app.Service
 import android.content.Intent
+import android.os.Build
 import android.os.IBinder
 import io.tryvital.client.utils.VitalLogger
 import io.tryvital.vitalsamsunghealth.VitalSamsungHealthManager
@@ -58,8 +59,39 @@ class SyncOnExactAlarmService: Service() {
         mainScope.cancel()
     }
 
+    /**
+     * Android 14+: This service runs as a `shortService` FGS, which has a ~3 minute time limit.
+     * When the limit is reached, the OS calls [onTimeout], and the service must stop itself within
+     * a few seconds. Otherwise, the OS raises an ANR.
+     *
+     * [ResourceSyncStarter] imposes its own deadline to end the sync before the limit. This is the
+     * backstop in case it does not finish in time.
+     */
+    override fun onTimeout(startId: Int) {
+        // Android 15+ invokes both overloads, so let the newer one handle it.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        handleTimeout()
+    }
+
+    /**
+     * Android 15+ variant of [onTimeout].
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleTimeout()
+    }
+
+    private fun handleTimeout() {
+        VitalLogger.getOrCreate().info { "BgSync: SyncOnExactAlarmService timed out" }
+
+        // Without the FGS, the sync can no longer read health data in the background.
+        VitalSamsungHealthManager.getOrCreate(applicationContext).cancelSyncWorker()
+        done()
+    }
+
     private fun done() {
-        this.stopForeground(STOP_FOREGROUND_REMOVE)
+        // `stopSelf()` also removes the foreground state and its notification. There is no need
+        // to call `stopForeground()` beforehand, which is an extra (and occasionally slow) Binder
+        // call on the main thread.
         this.stopSelf()
         VitalLogger.getOrCreate().info { "BgSync: stopped SyncOnExactAlarmService" }
     }

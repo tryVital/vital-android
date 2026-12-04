@@ -159,9 +159,17 @@ fun VitalSamsungHealthManager.disableBackgroundSync() {
     VitalLogger.getOrCreate().info { "BgSync: disabled" }
 }
 
-internal fun VitalSamsungHealthManager.cancelPendingAlarm() {
-    check(Looper.getMainLooper().isCurrentThread)
+/**
+ * Serializes exact alarm (re)scheduling, which can happen on the main thread (process lifecycle,
+ * public APIs) as well as on a background thread ([SyncBroadcastReceiver]).
+ */
+private val exactAlarmLock = Any()
 
+internal fun VitalSamsungHealthManager.cancelPendingAlarm() = synchronized(exactAlarmLock) {
+    cancelPendingAlarmLocked()
+}
+
+private fun VitalSamsungHealthManager.cancelPendingAlarmLocked() {
     val pendingIntent = makeSyncPendingIntent(PendingIntent.FLAG_NO_CREATE)
     if (pendingIntent != null) {
         val alarmManager = context.getSystemService(AlarmManager::class.java)
@@ -186,9 +194,14 @@ private fun VitalSamsungHealthManager.enableBackgroundSync(): Boolean {
     }
 }
 
-internal fun VitalSamsungHealthManager.scheduleNextExactAlarm(force: Boolean): Boolean {
-    check(Looper.getMainLooper().isCurrentThread)
+/**
+ * Thread-safe. Can be called from any thread.
+ */
+internal fun VitalSamsungHealthManager.scheduleNextExactAlarm(force: Boolean): Boolean = synchronized(exactAlarmLock) {
+    scheduleNextExactAlarmLocked(force)
+}
 
+private fun VitalSamsungHealthManager.scheduleNextExactAlarmLocked(force: Boolean): Boolean {
     if (pauseSynchronization) {
         VitalLogger.getOrCreate().info { "BgSync: scheduling skipped; sync is paused" }
         return false

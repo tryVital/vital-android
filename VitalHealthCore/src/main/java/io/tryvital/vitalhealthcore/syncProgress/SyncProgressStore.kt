@@ -32,8 +32,16 @@ class SyncProgressStore private constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val latestProcessState = AtomicReference<Lifecycle.State?>(null)
 
+    // Guarded by [lock].
+    private var isLoaded = false
+
     init {
-        state.value = storage.get(gistKey) ?: SyncProgress()
+        // The store is created on the main thread during app cold start (via the AndroidX Startup
+        // initializer or the background sync broadcast receiver). Reading and decoding the
+        // persisted progress JSON there has been observed to cause ANRs. So we load it in the
+        // background, and any accessor arriving earlier loads it synchronously via [ensureLoaded].
+        scope.launch { lock.withLock { ensureLoaded() } }
+
         scope.launch {
             while (isActive) {
                 delay(10_000)
@@ -41,19 +49,37 @@ class SyncProgressStore private constructor(
             }
         }
 
-        ProcessLifecycleOwner.get().lifecycle.addObserver(
-            object : LifecycleEventObserver {
-                override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
-                    latestProcessState.set(source.lifecycle.currentState)
-                    if (event == Lifecycle.Event.ON_PAUSE) {
-                        this@SyncProgressStore.flush()
+        // Lifecycle.addObserver must be called on the main thread. Runs inline if we are already
+        // on the main thread.
+        scope.launch(Dispatchers.Main.immediate) {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(
+                object : LifecycleEventObserver {
+                    override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+                        latestProcessState.set(source.lifecycle.currentState)
+                        if (event == Lifecycle.Event.ON_PAUSE) {
+                            this@SyncProgressStore.flush()
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
     }
 
-    fun get(): SyncProgress = lock.withLock { state.value }
+    /**
+     * Must be called with [lock] held.
+     */
+    private fun ensureLoaded() {
+        if (isLoaded) return
+        isLoaded = true
+
+        state.value = storage.get(gistKey) ?: return
+    }
+
+    fun get(): SyncProgress = lock.withLock {
+        ensureLoaded()
+        state.value
+    }
+
     fun flow(): Flow<SyncProgress> = state
 
     fun flush() = lock.withLock {
@@ -64,6 +90,7 @@ class SyncProgressStore private constructor(
     }
 
     fun clear() = lock.withLock {
+        isLoaded = true
         state.value = SyncProgress()
         storage.set(null, gistKey)
     }
@@ -108,14 +135,29 @@ class SyncProgressStore private constructor(
         }
     }
 
+    // `recordAsk` and `recordSystem` are called on the main thread. They are recorded
+    // asynchronously, so that the main thread never waits for the persisted state to load.
+
     fun recordAsk(resources: Collection<RemappedVitalResource>) {
         val date = Instant.now()
-        mutate(resources.map { it.wrapped.backfillType }) { it.firstAsked = date }
+        scope.launch {
+            mutate(resources.map { it.wrapped.backfillType }) { it.firstAsked = date }
+        }
     }
 
     fun recordSystem(resources: Collection<RemappedVitalResource>, eventType: SyncProgress.SystemEventType) {
+        val now = Instant.now()
+        scope.launch {
+            recordSystem(resources, eventType, now)
+        }
+    }
+
+    private fun recordSystem(
+        resources: Collection<RemappedVitalResource>,
+        eventType: SyncProgress.SystemEventType,
+        now: Instant,
+    ) {
         mutate(resources.map { it.wrapped.backfillType }) { res ->
-            val now = Instant.now()
             val last = res.systemEvents.lastOrNull()
             val within5Seconds = last != null &&
                 last.type == eventType &&
@@ -132,6 +174,7 @@ class SyncProgressStore private constructor(
 
     private inline fun mutate(backfillTypes: Collection<BackfillType>, action: (SyncProgress.Resource) -> Unit) {
         lock.withLock {
+            ensureLoaded()
             val snapshot = state.value.copy()
             backfillTypes.forEach { type ->
                 val res = snapshot.backfillTypes.getOrPut(type) { SyncProgress.Resource() }
@@ -169,6 +212,7 @@ class SyncProgressStore private constructor(
 
         private fun SyncProgressGistKey(providerSlug: ManualProviderSlug) =
             VitalGistStorageKey<SyncProgress>(
+                type = SyncProgress::class.java,
                 key = when (providerSlug) {
                     // Keep Health Connect storage location unchanged.
                     ManualProviderSlug.HealthConnect -> "vital_health_connect_progress"
