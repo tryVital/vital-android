@@ -42,6 +42,9 @@ import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncContextTag
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgressReporter
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgressStore
+import io.tryvital.vitalhealthcore.workers.HistoricalPullTracker
+import io.tryvital.vitalhealthcore.workers.SharedPreferencesHistoricalPullStorage
+import io.tryvital.vitalhealthcore.records.UploadFailure
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SystemEventType
 import io.tryvital.vitalhealthconnect.workers.*
 import kotlinx.coroutines.*
@@ -68,6 +71,22 @@ class VitalHealthConnectManager private constructor(
     internal val syncProgressStore: SyncProgressStore,
 ) {
     val sharedPreferences get() = vitalClient.sharedPreferences
+
+    @OptIn(VitalPrivateApi::class)
+    internal val historicalPullTracker: HistoricalPullTracker by lazy {
+        HistoricalPullTracker(
+            storage = SharedPreferencesHistoricalPullStorage(sharedPreferences, keyPrefix = "hc"),
+            registrar = { body ->
+                val response = vitalClient.vitalPrivateService.sdkStartHistoricalStage(
+                    VitalClient.checkUserId(), ManualProviderSlug.HealthConnect, body
+                )
+                if (!response.isSuccessful) {
+                    throw UploadFailure(response.code(), response.errorBody()?.string() ?: "empty body")
+                }
+                response.body()?.historicalPullId
+            },
+        )
+    }
     private val permissionMutex = Mutex()
     private val connectionMutex = Mutex()
 
@@ -191,8 +210,10 @@ class VitalHealthConnectManager private constructor(
         for (resource in VitalResource.values()) {
             editor.remove(UnSecurePrefKeys.syncStateKey(resource))
             editor.remove(UnSecurePrefKeys.monitoringTypesKey(resource))
+            editor.remove(resource.dailyLaneWatermarkKey)
         }
         editor.apply()
+        historicalPullTracker.reset()
         localSyncStateManager.setPersistedLocalSyncState(null)
     }
 

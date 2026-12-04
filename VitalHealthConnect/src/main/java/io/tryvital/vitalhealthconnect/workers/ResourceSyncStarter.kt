@@ -23,6 +23,7 @@ import io.tryvital.vitalhealthconnect.VitalHealthConnectManager
 import io.tryvital.vitalhealthconnect.isConnectedToInternet
 import io.tryvital.vitalhealthconnect.markAutoSyncSuccess
 import io.tryvital.vitalhealthcore.model.RemappedVitalResource
+import io.tryvital.vitalhealthcore.workers.SyncLane
 import io.tryvital.vitalhealthcore.model.VitalResource
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncContextTag
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
@@ -150,51 +151,72 @@ internal class ResourceSyncStarter(appContext: Context, workerParams: WorkerPara
 
         val prioritizedResources = input.resources.sortedBy { it.wrapped.priority }
 
+        // Run one resource sync worker in the given lane, and wait for it to finish.
+        suspend fun runResourceSyncWorker(resource: RemappedVitalResource, lane: SyncLane) {
+            val input = ResourceSyncWorkerInput(
+                resource = resource,
+                tags = input.tags,
+                lane = lane,
+            )
+
+            val workRequest = OneTimeWorkRequestBuilder<ResourceSyncWorker>()
+                .setInputData(input.toData())
+                .addTag(resource.wrapped.name)
+                .build()
+
+            val workManager = WorkManager.getInstance(applicationContext)
+            val workName = WorkNames.resourceSyncWorker(resource)
+            val work = workManager.beginUniqueWork(
+                workName,
+                ExistingWorkPolicy.REPLACE,
+                workRequest
+            )
+
+            work.workInfosLiveData.asFlow()
+                .mapNotNull { workInfos -> workInfos.firstOrNull { it.id == workRequest.id } }
+                .transformWhile { info ->
+                    emit(info)
+                    return@transformWhile when (info.state) {
+                        // Work is running; continue the observation
+                        WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> true
+                        // Work has ended; stop the observation
+                        WorkInfo.State.SUCCEEDED, WorkInfo.State.CANCELLED, WorkInfo.State.FAILED -> false
+                    }
+                }
+                .onStart { work.enqueue() }
+                .onCompletion {
+                    if (it is CancellationException) {
+                        workManager.cancelUniqueWork(workName)
+                    }
+                }
+                // NOTE: No `flowOn(Dispatchers.Main)`. `LiveData.asFlow()` already registers its
+                // observer on the main thread by itself. Everything else here (incl. the work
+                // enqueue & cancellation) need not occupy the main thread, which has been
+                // observed to contribute to ANRs.
+                .collect {}
+        }
+
+        // Resources whose lanes all finished.
         val finishedResources = mutableSetOf<RemappedVitalResource>()
 
         val completed = withTimeoutOrNull(syncDeadline()) {
+            // Daily lane of every resource first, so recent data is never held back by a slow
+            // or failing historical backfill, and the deadline cuts into history rather than
+            // recent data.
+            // The daily lane does not change the sync stage, so this can be decided upfront.
+            val historicalResources = prioritizedResources.filter {
+                manager.sharedPreferences.isHistoricalStagePending(it)
+            }.toSet()
+
             for (resource in prioritizedResources) {
-                val input = ResourceSyncWorkerInput(
-                    resource = resource,
-                    tags = input.tags,
-                )
+                runResourceSyncWorker(resource, SyncLane.Daily)
+                if (resource !in historicalResources) {
+                    finishedResources += resource
+                }
+            }
 
-                val workRequest = OneTimeWorkRequestBuilder<ResourceSyncWorker>()
-                    .setInputData(input.toData())
-                    .addTag(resource.wrapped.name)
-                    .build()
-
-                val workManager = WorkManager.getInstance(applicationContext)
-                val workName = WorkNames.resourceSyncWorker(resource)
-                val work = workManager.beginUniqueWork(
-                    workName,
-                    ExistingWorkPolicy.REPLACE,
-                    workRequest
-                )
-
-                work.workInfosLiveData.asFlow()
-                    .mapNotNull { workInfos -> workInfos.firstOrNull { it.id == workRequest.id } }
-                    .transformWhile { info ->
-                        emit(info)
-                        return@transformWhile when (info.state) {
-                            // Work is running; continue the observation
-                            WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> true
-                            // Work has ended; stop the observation
-                            WorkInfo.State.SUCCEEDED, WorkInfo.State.CANCELLED, WorkInfo.State.FAILED -> false
-                        }
-                    }
-                    .onStart { work.enqueue() }
-                    .onCompletion {
-                        if (it is CancellationException) {
-                            workManager.cancelUniqueWork(workName)
-                        }
-                    }
-                    // NOTE: No `flowOn(Dispatchers.Main)`. `LiveData.asFlow()` already registers its
-                    // observer on the main thread by itself. Everything else here (incl. the work
-                    // enqueue & cancellation) need not occupy the main thread, which has been
-                    // observed to contribute to ANRs.
-                    .collect {}
-
+            for (resource in prioritizedResources.filter { it in historicalResources }) {
+                runResourceSyncWorker(resource, SyncLane.Historical)
                 finishedResources += resource
             }
         }
