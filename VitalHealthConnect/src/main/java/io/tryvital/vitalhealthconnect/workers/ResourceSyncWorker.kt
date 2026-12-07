@@ -160,6 +160,7 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         try {
             val result = doActualWork()
             syncProgressStore.recordSync(syncID, SyncProgress.SyncStatus.completed)
+            markSyncSuccess()
 
             return result
 
@@ -681,6 +682,18 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
             }
     }
 
+    /**
+     * Record when recent data of this resource last synced, for the background sync due check.
+     * The historical lane alone does not count: the daily lane is what keeps recent data current.
+     */
+    private fun markSyncSuccess() {
+        if (input.lane == SyncLane.Historical) return
+
+        sharedPreferences.edit()
+            .putLong(input.resource.wrapped.lastSuccessfulSyncKey, System.currentTimeMillis())
+            .apply()
+    }
+
     private fun setIncremental(token: String?) {
         val newState = ResourceSyncState.Incremental(token, lastSync = Instant.now())
 
@@ -716,6 +729,7 @@ internal inline fun <reified T : Any> SharedPreferences.Editor.putJson(
 
 internal val VitalResource.syncStateKey get() = UnSecurePrefKeys.syncStateKey(this)
 internal val VitalResource.dailyLaneWatermarkKey get() = "${UnSecurePrefKeys.syncStateKey(this)}.dailyLaneEnd"
+internal val VitalResource.lastSuccessfulSyncKey get() = "${UnSecurePrefKeys.syncStateKey(this)}.lastSuccessfulSync"
 
 /** Whether [resource] has not yet completed its historical stage. */
 internal fun SharedPreferences.isHistoricalStagePending(resource: RemappedVitalResource): Boolean =

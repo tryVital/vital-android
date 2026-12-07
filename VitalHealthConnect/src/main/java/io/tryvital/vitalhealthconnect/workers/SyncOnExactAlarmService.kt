@@ -38,6 +38,8 @@ class SyncOnExactAlarmService: Service() {
         val launched = manager.launchAutoSyncWorker(
             startForeground = false,
             systemEventType = SyncProgress.SystemEventType.healthConnectCalloutBackground,
+            // Only alarm-triggered syncs honour the per-resource background sync frequency.
+            onlyDueResources = true,
         ) {
             VitalLogger.getOrCreate().info { "BgSync: sync triggered by SyncOnExactAlarmService" }
         }

@@ -17,9 +17,10 @@ import androidx.core.app.AlarmManagerCompat
 import io.tryvital.client.services.data.BackgroundSyncFrequency
 import io.tryvital.client.utils.VitalLogger
 import io.tryvital.vitalhealthconnect.model.remapped
-import io.tryvital.vitalhealthconnect.workers.ResourceSyncState
-import io.tryvital.vitalhealthconnect.workers.getJson
-import io.tryvital.vitalhealthconnect.workers.syncStateKey
+import io.tryvital.vitalhealthconnect.workers.isHistoricalStagePending
+import io.tryvital.vitalhealthconnect.workers.lastSuccessfulSyncKey
+import io.tryvital.vitalhealthcore.model.RemappedVitalResource
+import io.tryvital.vitalhealthcore.model.backfillType
 import java.time.Instant
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
@@ -57,8 +58,9 @@ var VitalHealthConnectManager.autoSyncThrottle: Duration
 /**
  * The local minimum interval between background sync alarms.
  *
- * After all granted resources complete historical sync, this setting is ignored when the
- * background sync frequency is configured through the Junction Management API.
+ * Once every granted resource has completed its historical stage and has a background sync
+ * frequency configured through the Junction Management API, this setting is ignored in favour of
+ * the most frequent configured frequency.
  */
 var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
     get() = maxOf(
@@ -77,28 +79,93 @@ var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
             .apply()
     }
 
-internal fun effectiveBackgroundSyncInterval(
-    localInterval: Duration,
-    frequency: BackgroundSyncFrequency?,
-    historicalStageComplete: () -> Boolean,
-): Duration {
-    if (frequency == null || !historicalStageComplete()) return localInterval
+/**
+ * The background sync inputs of one resource.
+ *
+ * @param frequency The frequency configured through the Junction Management API; `null` if the
+ * resource is not configured (i.e., synced on every alarm).
+ * @param historicalStageComplete Whether the resource has finished its historical stage.
+ * Throttling applies only afterwards.
+ * @param lastSyncedAt When the resource last synced successfully, if ever.
+ */
+internal data class BackgroundSyncResourceState(
+    val frequency: BackgroundSyncFrequency?,
+    val historicalStageComplete: Boolean,
+    val lastSyncedAt: Instant?,
+)
 
-    return when (frequency) {
+internal val BackgroundSyncFrequency.interval: Duration
+    get() = when (this) {
         BackgroundSyncFrequency.Hourly -> 1.hours
         BackgroundSyncFrequency.Daily -> 24.hours
+    }
+
+/** The configured interval, or `null` if the resource is not throttled (yet). */
+private val BackgroundSyncResourceState.throttledInterval: Duration?
+    get() = frequency?.interval?.takeIf { historicalStageComplete }
+
+/**
+ * The alarm interval is the most frequent need among the granted resources: the local
+ * [localInterval] if any resource is not throttled (unconfigured or still historical); otherwise
+ * the smallest configured interval.
+ */
+internal fun effectiveBackgroundSyncInterval(
+    localInterval: Duration,
+    resources: Collection<BackgroundSyncResourceState>,
+): Duration {
+    if (resources.isEmpty()) return localInterval
+    return resources.minOf { it.throttledInterval ?: return localInterval }
+}
+
+/**
+ * Slack for the due check, so that an alarm firing slightly early does not skip a resource
+ * for a whole interval.
+ */
+private const val DUE_SLACK_FRACTION = 0.1
+
+/**
+ * Whether the resource should be synced by an alarm-triggered background sync: it is not
+ * throttled, has never synced, or its last successful sync is at least (interval - 10%) ago.
+ */
+internal fun BackgroundSyncResourceState.isDueForBackgroundSync(now: Instant): Boolean {
+    val interval = throttledInterval ?: return true
+    val lastSyncedAt = lastSyncedAt ?: return true
+    // A last sync in the future means the wall clock moved backwards. Do not wait it out.
+    if (lastSyncedAt.isAfter(now)) return true
+
+    val elapsed = java.time.Duration.between(lastSyncedAt, now).toMillis().milliseconds
+    return elapsed >= interval * (1 - DUE_SLACK_FRACTION)
+}
+
+/** The resources an alarm-triggered background sync should sync. */
+internal fun <Resource> resourcesDueForBackgroundSync(
+    resources: Map<Resource, BackgroundSyncResourceState>,
+    now: Instant,
+): Set<Resource> = resources.filterValues { it.isDueForBackgroundSync(now) }.keys
+
+internal fun VitalHealthConnectManager.backgroundSyncResourceStates(
+    resources: Collection<RemappedVitalResource>,
+): Map<RemappedVitalResource, BackgroundSyncResourceState> {
+    val frequencies = localSyncStateManager.getPersistedLocalSyncState()?.backgroundSyncFrequencies.orEmpty()
+
+    return resources.associateWith { resource ->
+        BackgroundSyncResourceState(
+            frequency = frequencies[resource.wrapped.backfillType],
+            historicalStageComplete = !sharedPreferences.isHistoricalStagePending(resource),
+            lastSyncedAt = sharedPreferences.getLong(resource.wrapped.lastSuccessfulSyncKey, -1)
+                .takeIf { it >= 0 }
+                ?.let(Instant::ofEpochMilli),
+        )
     }
 }
 
 private fun VitalHealthConnectManager.effectiveBackgroundSyncInterval(): Duration =
     effectiveBackgroundSyncInterval(
         localInterval = backgroundSyncMinimumInterval,
-        frequency = localSyncStateManager.getPersistedLocalSyncState()?.backgroundSyncFrequency,
-    ) {
-        resourcesWithReadPermission().map { it.remapped() }.distinct().all { resource ->
-            sharedPreferences.getJson<ResourceSyncState>(resource.wrapped.syncStateKey) is ResourceSyncState.Incremental
-        }
-    }
+        resources = backgroundSyncResourceStates(
+            resourcesWithReadPermission().mapTo(mutableSetOf()) { it.remapped() }
+        ).values,
+    )
 
 internal val VitalHealthConnectManager.lastAutoSyncedAt: Long
     get() = sharedPreferences.getLong(UnSecurePrefKeys.lastAutoSyncedAtKey, 0)

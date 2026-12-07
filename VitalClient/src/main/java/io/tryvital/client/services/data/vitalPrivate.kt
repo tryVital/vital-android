@@ -25,8 +25,8 @@ enum class UserSDKSyncStatus {
 
 @JsonClass(generateAdapter = false)
 enum class BackgroundSyncFrequency {
-    Hourly,
-    Daily;
+    @Json(name = "hourly") Hourly,
+    @Json(name = "daily") Daily;
 
     companion object {
         fun fromRawValue(value: String?): BackgroundSyncFrequency? = when (value) {
@@ -48,9 +48,21 @@ data class UserSDKSyncStateResponse(
     val perDeviceActivityTS: Boolean = false,
     @Json(name = "expires_in")
     val expiresIn: Long = 14400,
+    /**
+     * Raw `background_sync_frequency`: `{ backend resource slug: "hourly" | "daily" }`.
+     * Decoded as an untyped JSON value, so that a malformed field never fails the whole decode.
+     * Use [backgroundSyncFrequency] instead.
+     */
     @Json(name = "background_sync_frequency")
-    val backgroundSyncFrequency: String? = null,
+    internal val rawBackgroundSyncFrequency: Any? = null,
 ) {
+    /**
+     * Background sync frequency per backend resource slug (e.g. `heartrate`). Entries with
+     * non-string or unknown values are dropped. Empty when absent, null or not a JSON object.
+     */
+    val backgroundSyncFrequency: Map<String, BackgroundSyncFrequency>
+        get() = decodeBackgroundSyncFrequency(rawBackgroundSyncFrequency)
+
     override fun toString(): String = buildString {
         append("(status=${status.name}, perDeviceActivityTs=$perDeviceActivityTS, expiresIn=$expiresIn")
         if (requestStartDate != null) {
@@ -80,3 +92,14 @@ data class ManualProviderResponse(
     @Json(name = "success")
     val success: Boolean,
 )
+
+internal fun decodeBackgroundSyncFrequency(raw: Any?): Map<String, BackgroundSyncFrequency> {
+    val map = raw as? Map<*, *> ?: return emptyMap()
+    return buildMap {
+        for ((key, value) in map) {
+            val slug = key as? String ?: continue
+            val frequency = BackgroundSyncFrequency.fromRawValue(value as? String) ?: continue
+            put(slug, frequency)
+        }
+    }
+}

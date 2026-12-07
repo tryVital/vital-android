@@ -11,6 +11,7 @@ import io.tryvital.client.services.data.UserSDKHistoricalStageBeginBody
 import io.tryvital.client.utils.InstantJsonAdapter
 import io.tryvital.client.utils.VitalLogger
 import io.tryvital.vitalhealthcore.model.BackfillType
+import io.tryvital.vitalhealthcore.model.jsonName
 import io.tryvital.vitalhealthcore.records.UploadFailure
 import java.time.Instant
 import java.util.UUID
@@ -250,9 +251,6 @@ class HistoricalPullTracker(
         private fun newIdempotencyKey() = UUID.randomUUID().toString()
     }
 }
-
-private val BackfillType.jsonName: String
-    get() = BackfillType::class.java.getField(name).getAnnotation(com.squareup.moshi.Json::class.java)?.name ?: name.lowercase()
 
 /** Pull superseded, stage not registered, or idempotency key conflict: register again with a new key. */
 private val UploadFailure.isCodedConflict: Boolean

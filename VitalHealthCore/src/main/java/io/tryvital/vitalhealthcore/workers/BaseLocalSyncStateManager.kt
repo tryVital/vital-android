@@ -5,7 +5,6 @@ import com.squareup.moshi.Moshi
 import io.tryvital.client.VitalClient
 import io.tryvital.client.createConnectedSourceIfNotExist
 import io.tryvital.client.services.VitalPrivateApi
-import io.tryvital.client.services.data.BackgroundSyncFrequency
 import io.tryvital.client.services.data.ManualProviderSlug
 import io.tryvital.client.services.data.UserSDKSyncStateBody
 import io.tryvital.client.services.data.UserSDKSyncStatus
@@ -128,7 +127,7 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
                 ingestionEnd = backendState.requestEndDate,
                 perDeviceActivityTS = backendState.perDeviceActivityTS,
                 expiresAt = now.plusSeconds(backendState.expiresIn),
-                backgroundSyncFrequency = BackgroundSyncFrequency.fromRawValue(backendState.backgroundSyncFrequency),
+                backgroundSyncFrequencies = backgroundSyncFrequenciesByBackfillType(backendState.backgroundSyncFrequency),
             )
 
             setPersistedLocalSyncState(newState)
