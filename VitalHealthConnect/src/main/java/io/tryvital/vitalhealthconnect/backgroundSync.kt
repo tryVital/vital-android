@@ -77,6 +77,9 @@ var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
         sharedPreferences.edit()
             .putLong(UnSecurePrefKeys.backgroundSyncMinIntervalKey, newValue.inWholeMilliseconds)
             .apply()
+
+        // Reschedule a pending alarm if the effective interval changed.
+        reevaluateBackgroundSyncAlarm()
     }
 
 /**

@@ -262,6 +262,11 @@ class VitalHealthConnectManager private constructor(
             apply()
         }
 
+        // The background sync interval depends on the granted resources.
+        if (upToDateGrantedResources != lastKnownGrantedResources) {
+            reevaluateBackgroundSyncAlarm()
+        }
+
         return Triple(upToDateGrantedResources, upToDateGrantedResources - lastKnownGrantedResources, currentGrants)
     }
 
