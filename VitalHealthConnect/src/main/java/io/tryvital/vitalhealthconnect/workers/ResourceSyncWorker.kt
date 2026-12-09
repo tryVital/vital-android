@@ -35,7 +35,6 @@ import io.tryvital.vitalhealthconnect.records.RecordProcessor
 import io.tryvital.vitalhealthconnect.records.RecordReader
 import io.tryvital.vitalhealthcore.records.RecordUploader
 import io.tryvital.vitalhealthconnect.records.VitalClientRecordUploader
-import io.tryvital.vitalhealthconnect.reevaluateBackgroundSyncAlarm
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncContextTag
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress.SyncID
 import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
@@ -393,7 +392,6 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
                 reportedRange = pull.rangeStart to pull.rangeEnd,
             )
             tracker.complete(type)
-            manager.reevaluateBackgroundSyncAlarm()
 
         } catch (exc: CancellationException) {
             // e.g. the shortService FGS deadline. Never counted as a failure.
@@ -447,7 +445,6 @@ internal class ResourceSyncWorker(appContext: Context, workerParams: WorkerParam
         // cannot re-register and re-run a stage that has been closed.
         setIncremental(token = changesToken)
         tracker.complete(type)
-        manager.reevaluateBackgroundSyncAlarm()
     }
 
     private suspend fun incrementalBackfill(

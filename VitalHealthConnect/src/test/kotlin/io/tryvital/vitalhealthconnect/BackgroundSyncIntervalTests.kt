@@ -1,6 +1,7 @@
 package io.tryvital.vitalhealthconnect
 
 import io.tryvital.client.services.data.BackgroundSyncFrequency
+import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.Instant
@@ -13,9 +14,8 @@ class BackgroundSyncIntervalTests {
 
     private fun state(
         frequency: BackgroundSyncFrequency?,
-        historicalStageComplete: Boolean = true,
         lastSyncedAt: Instant? = null,
-    ) = BackgroundSyncResourceState(frequency, historicalStageComplete, lastSyncedAt)
+    ) = BackgroundSyncResourceState(frequency, lastSyncedAt)
 
     private fun ago(duration: kotlin.time.Duration): Instant = now.minus(duration.toJavaDuration())
 
@@ -37,19 +37,6 @@ class BackgroundSyncIntervalTests {
         )
     }
 
-    @Test
-    fun `Use local interval while any configured resource is still historical`() {
-        assertEquals(
-            30.minutes,
-            effectiveBackgroundSyncInterval(
-                30.minutes,
-                listOf(
-                    state(BackgroundSyncFrequency.Daily),
-                    state(BackgroundSyncFrequency.Daily, historicalStageComplete = false),
-                ),
-            ),
-        )
-    }
 
     @Test
     fun `Use daily interval when every resource is daily`() {
@@ -89,9 +76,9 @@ class BackgroundSyncIntervalTests {
     }
 
     @Test
-    fun `Historical resources are always due`() {
-        val state = state(BackgroundSyncFrequency.Daily, historicalStageComplete = false, lastSyncedAt = ago(1.minutes))
-        assertEquals(true, state.isDueForBackgroundSync(now))
+    fun `Configured resources are throttled regardless of the historical stage`() {
+        // The historical stage does not factor in: a recently synced daily resource is not due.
+        assertEquals(false, state(BackgroundSyncFrequency.Daily, lastSyncedAt = ago(1.minutes)).isDueForBackgroundSync(now))
     }
 
     @Test
@@ -111,6 +98,15 @@ class BackgroundSyncIntervalTests {
         assertEquals(true, state(BackgroundSyncFrequency.Hourly, lastSyncedAt = ago(55.minutes)).isDueForBackgroundSync(now))
     }
 
+    // Applied frequency, reported in sync progress
+
+    @Test
+    fun `Applied frequency is the configured frequency, or immediate if unconfigured`() {
+        assertEquals(SyncProgress.BackgroundDeliveryFrequency.immediate, state(null).appliedFrequency)
+        assertEquals(SyncProgress.BackgroundDeliveryFrequency.hourly, state(BackgroundSyncFrequency.Hourly).appliedFrequency)
+        assertEquals(SyncProgress.BackgroundDeliveryFrequency.daily, state(BackgroundSyncFrequency.Daily).appliedFrequency)
+    }
+
     @Test
     fun `A last sync in the future counts as due`() {
         val state = state(BackgroundSyncFrequency.Daily, lastSyncedAt = now.plusSeconds(3600))
@@ -123,7 +119,7 @@ class BackgroundSyncIntervalTests {
             "heartrate" to state(BackgroundSyncFrequency.Daily, lastSyncedAt = ago(2.hours)),
             "steps" to state(BackgroundSyncFrequency.Hourly, lastSyncedAt = ago(2.hours)),
             "sleep" to state(null, lastSyncedAt = ago(1.minutes)),
-            "workouts" to state(BackgroundSyncFrequency.Daily, historicalStageComplete = false),
+            "workouts" to state(BackgroundSyncFrequency.Daily),
             "glucose" to state(BackgroundSyncFrequency.Hourly, lastSyncedAt = ago(10.minutes)),
         )
 

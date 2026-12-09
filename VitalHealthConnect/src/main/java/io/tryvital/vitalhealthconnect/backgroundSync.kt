@@ -17,10 +17,10 @@ import androidx.core.app.AlarmManagerCompat
 import io.tryvital.client.services.data.BackgroundSyncFrequency
 import io.tryvital.client.utils.VitalLogger
 import io.tryvital.vitalhealthconnect.model.remapped
-import io.tryvital.vitalhealthconnect.workers.isHistoricalStagePending
 import io.tryvital.vitalhealthconnect.workers.lastSuccessfulSyncKey
 import io.tryvital.vitalhealthcore.model.RemappedVitalResource
 import io.tryvital.vitalhealthcore.model.backfillType
+import io.tryvital.vitalhealthcore.syncProgress.SyncProgress
 import java.time.Instant
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
@@ -58,9 +58,8 @@ var VitalHealthConnectManager.autoSyncThrottle: Duration
 /**
  * The local minimum interval between background sync alarms.
  *
- * Once every granted resource has completed its historical stage and has a background sync
- * frequency configured through the Junction Management API, this setting is ignored in favour of
- * the most frequent configured frequency.
+ * Once every granted resource has a background sync frequency configured through the Junction
+ * Management API, this setting is ignored in favour of the most frequent configured frequency.
  */
 var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
     get() = maxOf(
@@ -86,14 +85,12 @@ var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
  * The background sync inputs of one resource.
  *
  * @param frequency The frequency configured through the Junction Management API; `null` if the
- * resource is not configured (i.e., synced on every alarm).
- * @param historicalStageComplete Whether the resource has finished its historical stage.
- * Throttling applies only afterwards.
+ * resource is not configured, i.e., it syncs on every alarm, as it did before this setting existed.
+ * Throttling applies regardless of the historical stage.
  * @param lastSyncedAt When the resource last synced successfully, if ever.
  */
 internal data class BackgroundSyncResourceState(
     val frequency: BackgroundSyncFrequency?,
-    val historicalStageComplete: Boolean,
     val lastSyncedAt: Instant?,
 )
 
@@ -103,14 +100,13 @@ internal val BackgroundSyncFrequency.interval: Duration
         BackgroundSyncFrequency.Daily -> 24.hours
     }
 
-/** The configured interval, or `null` if the resource is not throttled (yet). */
+/** The configured interval, or `null` if the resource is not throttled. */
 private val BackgroundSyncResourceState.throttledInterval: Duration?
-    get() = frequency?.interval?.takeIf { historicalStageComplete }
+    get() = frequency?.interval
 
 /**
  * The alarm interval is the most frequent need among the granted resources: the local
- * [localInterval] if any resource is not throttled (unconfigured or still historical); otherwise
- * the smallest configured interval.
+ * [localInterval] if any resource is unconfigured; otherwise the smallest configured interval.
  */
 internal fun effectiveBackgroundSyncInterval(
     localInterval: Duration,
@@ -154,7 +150,6 @@ internal fun VitalHealthConnectManager.backgroundSyncResourceStates(
     return resources.associateWith { resource ->
         BackgroundSyncResourceState(
             frequency = frequencies[resource.wrapped.backfillType],
-            historicalStageComplete = !sharedPreferences.isHistoricalStagePending(resource),
             lastSyncedAt = sharedPreferences.getLong(resource.wrapped.lastSuccessfulSyncKey, -1)
                 .takeIf { it >= 0 }
                 ?.let(Instant::ofEpochMilli),
@@ -162,13 +157,37 @@ internal fun VitalHealthConnectManager.backgroundSyncResourceStates(
     }
 }
 
-private fun VitalHealthConnectManager.effectiveBackgroundSyncInterval(): Duration =
-    effectiveBackgroundSyncInterval(
-        localInterval = backgroundSyncMinimumInterval,
-        resources = backgroundSyncResourceStates(
-            resourcesWithReadPermission().mapTo(mutableSetOf()) { it.remapped() }
-        ).values,
+private fun VitalHealthConnectManager.grantedBackgroundSyncResourceStates() =
+    backgroundSyncResourceStates(resourcesWithReadPermission().mapTo(mutableSetOf()) { it.remapped() })
+
+/**
+ * The frequency at which a resource syncs in the background: its configured frequency, or
+ * [SyncProgress.BackgroundDeliveryFrequency.immediate] (i.e., on every alarm) if it has none.
+ */
+internal val BackgroundSyncResourceState.appliedFrequency: SyncProgress.BackgroundDeliveryFrequency
+    get() = when (frequency) {
+        null -> SyncProgress.BackgroundDeliveryFrequency.immediate
+        BackgroundSyncFrequency.Hourly -> SyncProgress.BackgroundDeliveryFrequency.hourly
+        BackgroundSyncFrequency.Daily -> SyncProgress.BackgroundDeliveryFrequency.daily
+    }
+
+/**
+ * Records the background sync frequency of each granted resource in sync progress, which is
+ * reported to the backend. Resources not granted are no longer registered.
+ */
+private fun VitalHealthConnectManager.recordBackgroundDeliveryProgress(
+    resourceStates: Map<RemappedVitalResource, BackgroundSyncResourceState>,
+) {
+    val now = Instant.now()
+    syncProgressStore.recordBackgroundDelivery(
+        resourceStates.entries.associate { (resource, state) ->
+            resource.wrapped.backfillType to SyncProgress.BackgroundDelivery(
+                appliedFrequency = state.appliedFrequency,
+                updatedAt = now,
+            )
+        }
     )
+}
 
 internal val VitalHealthConnectManager.lastAutoSyncedAt: Long
     get() = sharedPreferences.getLong(UnSecurePrefKeys.lastAutoSyncedAtKey, 0)
@@ -266,6 +285,8 @@ fun VitalHealthConnectManager.disableBackgroundSync() {
             .remove(UnSecurePrefKeys.scheduledAlarmIntervalKey)
             .putBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
             .apply()
+
+        syncProgressStore.recordBackgroundDelivery(emptyMap())
     }
 
     VitalLogger.getOrCreate().info { "BgSync: disabled" }
@@ -309,7 +330,8 @@ private fun VitalHealthConnectManager.enableBackgroundSync(): Boolean = synchron
 
 /**
  * Re-applies the effective background sync interval after it may have changed (remote sync state
- * stored, or historical stage completed). Thread-safe; runs on the caller's thread.
+ * stored, resource grants changed, or the local minimum interval changed). Thread-safe; runs on
+ * the caller's thread.
  */
 internal fun VitalHealthConnectManager.reevaluateBackgroundSyncAlarm() {
     scheduleNextExactAlarmIfEnabled(force = false)
@@ -346,7 +368,12 @@ private fun VitalHealthConnectManager.scheduleNextExactAlarmLocked(force: Boolea
     val now = System.currentTimeMillis()
     val hasPendingIntent = makeSyncPendingIntent(PendingIntent.FLAG_NO_CREATE) != null
 
-    val interval = effectiveBackgroundSyncInterval().inWholeMilliseconds
+    val resourceStates = grantedBackgroundSyncResourceStates()
+    // Configuration or grants may have changed even when the alarm interval has not.
+    recordBackgroundDeliveryProgress(resourceStates)
+
+    val interval = effectiveBackgroundSyncInterval(backgroundSyncMinimumInterval, resourceStates.values)
+        .inWholeMilliseconds
     val scheduledInterval = sharedPreferences.getLong(UnSecurePrefKeys.scheduledAlarmIntervalKey, -1)
     val forceReschedule = force || scheduledInterval != interval
     val scheduledAt = sharedPreferences.getLong(UnSecurePrefKeys.nextAlarmAtKey, -1)

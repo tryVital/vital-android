@@ -107,6 +107,28 @@ data class SyncProgress(
         val tags: Set<SyncContextTag> = emptySet()
     )
 
+    @JsonClass(generateAdapter = false)
+    enum class BackgroundDeliveryFrequency {
+        @Json(name = "immediate") immediate,
+        @Json(name = "hourly") hourly,
+        @Json(name = "daily") daily,
+        @Json(name = "weekly") weekly,
+    }
+
+    /** The background sync registration of a resource. */
+    @JsonClass(generateAdapter = true)
+    data class BackgroundDelivery(
+        /**
+         * How often the resource syncs in the background: its configured frequency, or
+         * [BackgroundDeliveryFrequency.immediate] (i.e., on every background sync alarm) if it
+         * has none. `null` if it is not registered.
+         */
+        @Json(name = "applied_frequency")
+        val appliedFrequency: BackgroundDeliveryFrequency?,
+        @Json(name = "updated_at")
+        val updatedAt: Instant,
+    )
+
     @JsonClass(generateAdapter = true)
     data class Resource(
         val syncs: MutableList<Sync> = mutableListOf(),
@@ -115,7 +137,10 @@ data class SyncProgress(
         @Json(name = "data_count")
         var dataCount: Int = 0,
         @Json(name = "first_asked")
-        var firstAsked: Instant? = null
+        var firstAsked: Instant? = null,
+        /** `null` until background sync is enabled for the resource. */
+        @Json(name = "background_delivery")
+        var backgroundDelivery: BackgroundDelivery? = null,
     ) {
         /** The most recently updated sync of either lane. */
         val latestSync: Sync? get() = syncs.lastOrNull()
