@@ -149,7 +149,7 @@ class VitalHealthConnectManager private constructor(
     init {
         vitalLogger.logI("VitalHealthConnectManager initialized")
         _status.tryEmit(SyncStatus.Unknown)
-        localSyncStateManager.onRemoteStateStored = { reevaluateBackgroundSyncAlarm() }
+        localSyncStateManager.onRemoteStateStored = { refreshBackgroundSyncProgress() }
 
         taskScope.launch(Dispatchers.Main.immediate) {
             processLifecycleObserver = processLifecycleObserver(this@VitalHealthConnectManager)
@@ -262,9 +262,9 @@ class VitalHealthConnectManager private constructor(
             apply()
         }
 
-        // The background sync interval depends on the granted resources.
+        // Sync progress records the background sync frequency of each granted resource.
         if (upToDateGrantedResources != lastKnownGrantedResources) {
-            reevaluateBackgroundSyncAlarm()
+            refreshBackgroundSyncProgress()
         }
 
         return Triple(upToDateGrantedResources, upToDateGrantedResources - lastKnownGrantedResources, currentGrants)

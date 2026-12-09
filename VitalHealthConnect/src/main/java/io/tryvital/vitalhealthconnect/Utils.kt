@@ -12,7 +12,6 @@ object UnSecurePrefKeys {
     internal const val pauseSyncKey = "pauseSync"
     internal const val useExactAlarmKey = "useExactAlarm"
     internal const val nextAlarmAtKey = "nextAlarmAt"
-    internal const val scheduledAlarmIntervalKey = "scheduledAlarmInterval"
     internal const val lastAutoSyncedAtKey = "lastAutoSyncedAt"
     internal const val lastSeenWorkIdKey = "lastSeenWorkId"
     internal const val autoSyncThrottleKey = "autoSyncThrottle"

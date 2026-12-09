@@ -19,55 +19,6 @@ class BackgroundSyncIntervalTests {
 
     private fun ago(duration: kotlin.time.Duration): Instant = now.minus(duration.toJavaDuration())
 
-    // Alarm interval
-
-    @Test
-    fun `Use local interval when no resource is granted`() {
-        assertEquals(45.minutes, effectiveBackgroundSyncInterval(45.minutes, emptyList()))
-    }
-
-    @Test
-    fun `Use local interval when any resource is unconfigured`() {
-        assertEquals(
-            45.minutes,
-            effectiveBackgroundSyncInterval(
-                45.minutes,
-                listOf(state(BackgroundSyncFrequency.Daily), state(null)),
-            ),
-        )
-    }
-
-
-    @Test
-    fun `Use daily interval when every resource is daily`() {
-        assertEquals(
-            24.hours,
-            effectiveBackgroundSyncInterval(
-                30.minutes,
-                listOf(state(BackgroundSyncFrequency.Daily), state(BackgroundSyncFrequency.Daily)),
-            ),
-        )
-    }
-
-    @Test
-    fun `Use the most frequent configured interval`() {
-        assertEquals(
-            1.hours,
-            effectiveBackgroundSyncInterval(
-                30.minutes,
-                listOf(state(BackgroundSyncFrequency.Daily), state(BackgroundSyncFrequency.Hourly)),
-            ),
-        )
-    }
-
-    @Test
-    fun `Use hourly interval even when the local interval is longer`() {
-        assertEquals(
-            1.hours,
-            effectiveBackgroundSyncInterval(2.hours, listOf(state(BackgroundSyncFrequency.Hourly))),
-        )
-    }
-
     // Per-resource due-ness
 
     @Test

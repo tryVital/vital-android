@@ -56,10 +56,12 @@ var VitalHealthConnectManager.autoSyncThrottle: Duration
     }
 
 /**
- * The local minimum interval between background sync alarms.
+ * The interval between background sync alarms.
  *
- * Once every granted resource has a background sync frequency configured through the Junction
- * Management API, this setting is ignored in favour of the most frequent configured frequency.
+ * The background sync frequency configured through the Junction Management API does not change
+ * this interval. It only decides which resources each alarm syncs: a resource configured as
+ * hourly or daily is skipped until its interval has elapsed since its last sync. So a resource
+ * syncs at most as often as this interval, whatever its configured frequency.
  */
 var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
     get() = maxOf(
@@ -76,9 +78,6 @@ var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
         sharedPreferences.edit()
             .putLong(UnSecurePrefKeys.backgroundSyncMinIntervalKey, newValue.inWholeMilliseconds)
             .apply()
-
-        // Reschedule a pending alarm if the effective interval changed.
-        reevaluateBackgroundSyncAlarm()
     }
 
 /**
@@ -86,7 +85,7 @@ var VitalHealthConnectManager.backgroundSyncMinimumInterval: Duration
  *
  * @param frequency The frequency configured through the Junction Management API; `null` if the
  * resource is not configured, i.e., it syncs on every alarm, as it did before this setting existed.
- * Throttling applies regardless of the historical stage.
+ * Throttling applies regardless of the historical stage, and never changes the alarm interval.
  * @param lastSyncedAt When the resource last synced successfully, if ever.
  */
 internal data class BackgroundSyncResourceState(
@@ -103,18 +102,6 @@ internal val BackgroundSyncFrequency.interval: Duration
 /** The configured interval, or `null` if the resource is not throttled. */
 private val BackgroundSyncResourceState.throttledInterval: Duration?
     get() = frequency?.interval
-
-/**
- * The alarm interval is the most frequent need among the granted resources: the local
- * [localInterval] if any resource is unconfigured; otherwise the smallest configured interval.
- */
-internal fun effectiveBackgroundSyncInterval(
-    localInterval: Duration,
-    resources: Collection<BackgroundSyncResourceState>,
-): Duration {
-    if (resources.isEmpty()) return localInterval
-    return resources.minOf { it.throttledInterval ?: return localInterval }
-}
 
 /**
  * Slack for the due check, so that an alarm firing slightly early does not skip a resource
@@ -212,9 +199,9 @@ internal fun VitalHealthConnectManager.markAutoSyncSuccess() {
  *
  * ## Gist on Exact Alarms
  *
- * "Exact Alarm" here refers to the Android Exact Alarm mechanism. The Vital SDK asks the Android OS
- * to fire the next data sync after the effective interval, which defaults to 60 minutes. The OS
- * may fulfill the request at the requested time, e.g., when the user happens to be actively using
+ * "Exact Alarm" here refers to the Android Exact Alarm mechanism. The Vital SDK would propose
+ * to the Android OS to fire the next data sync with a T+60min wall clock target. The Android OS
+ * may fulfill the request exactly as proposed, e.g., when the user happens to be actively using
  * the device. However, it may also choose to defer it arbitrarily, under the influence of
  * power-saving policies like [Doze mode](https://developer.android.com/training/monitoring-device-state/doze-standby#understand_doze).
  *
@@ -282,7 +269,6 @@ fun VitalHealthConnectManager.disableBackgroundSync() {
 
         sharedPreferences.edit()
             .putLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
-            .remove(UnSecurePrefKeys.scheduledAlarmIntervalKey)
             .putBoolean(UnSecurePrefKeys.useExactAlarmKey, false)
             .apply()
 
@@ -329,12 +315,15 @@ private fun VitalHealthConnectManager.enableBackgroundSync(): Boolean = synchron
 }
 
 /**
- * Re-applies the effective background sync interval after it may have changed (remote sync state
- * stored, resource grants changed, or the local minimum interval changed). Thread-safe; runs on
- * the caller's thread.
+ * Records the background sync frequency of each granted resource in sync progress, if background
+ * sync is enabled, after it may have changed (remote sync state stored, or resource grants changed).
+ *
+ * Thread-safe. Can be called from any thread.
  */
-internal fun VitalHealthConnectManager.reevaluateBackgroundSyncAlarm() {
-    scheduleNextExactAlarmIfEnabled(force = false)
+internal fun VitalHealthConnectManager.refreshBackgroundSyncProgress() = synchronized(exactAlarmLock) {
+    if (isBackgroundSyncEnabled) {
+        recordBackgroundDeliveryProgress(grantedBackgroundSyncResourceStates())
+    }
 }
 
 /**
@@ -368,35 +357,29 @@ private fun VitalHealthConnectManager.scheduleNextExactAlarmLocked(force: Boolea
     val now = System.currentTimeMillis()
     val hasPendingIntent = makeSyncPendingIntent(PendingIntent.FLAG_NO_CREATE) != null
 
-    val resourceStates = grantedBackgroundSyncResourceStates()
-    // Configuration or grants may have changed even when the alarm interval has not.
-    recordBackgroundDeliveryProgress(resourceStates)
+    recordBackgroundDeliveryProgress(grantedBackgroundSyncResourceStates())
 
-    val interval = effectiveBackgroundSyncInterval(backgroundSyncMinimumInterval, resourceStates.values)
-        .inWholeMilliseconds
-    val scheduledInterval = sharedPreferences.getLong(UnSecurePrefKeys.scheduledAlarmIntervalKey, -1)
-    val forceReschedule = force || scheduledInterval != interval
     val scheduledAt = sharedPreferences.getLong(UnSecurePrefKeys.nextAlarmAtKey, -1)
-    if (hasPendingIntent && scheduledAt >= now && !forceReschedule) {
+    if (hasPendingIntent && scheduledAt >= now && !force) {
         // Pending alarm not yet fired; skip setting a new one
         VitalLogger.getOrCreate().info { "BgSync: scheduling skipped; existing at ${Instant.ofEpochMilli(scheduledAt)}" }
         return true
     }
 
-    val nextAlarmAt = now + interval
+    val nextAlarmAt = now + backgroundSyncMinimumInterval.inWholeMilliseconds
+    sharedPreferences.edit()
+        .putLong(UnSecurePrefKeys.nextAlarmAtKey, nextAlarmAt)
+        .apply()
 
-    // The requested alarm time is subject to OS throttling such as Doze mode.
+    // We simply ask for an exact alarm firing at T+1hour here.
+    // `setExact` is already subjected to OS throttling e.g. Doze mode, so there is little to no
+    // point for us to vary our request. Keep it simple & stupid, and let the OS do its job.
     AlarmManagerCompat.setExact(
         context.getSystemService(AlarmManager::class.java),
         AlarmManager.RTC_WAKEUP,
         nextAlarmAt,
         makeSyncPendingIntent(PendingIntent.FLAG_UPDATE_CURRENT)!!,
     )
-
-    sharedPreferences.edit()
-        .putLong(UnSecurePrefKeys.nextAlarmAtKey, nextAlarmAt)
-        .putLong(UnSecurePrefKeys.scheduledAlarmIntervalKey, interval)
-        .apply()
 
     VitalLogger.getOrCreate().info { "BgSync: scheduled next alarm at ${Instant.ofEpochMilli(nextAlarmAt)}" }
     return true
