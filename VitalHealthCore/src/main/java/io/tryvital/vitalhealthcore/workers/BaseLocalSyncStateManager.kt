@@ -31,6 +31,11 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
     private val connectionPausedFactory: () -> Throwable,
     private val connectionDestroyedFactory: () -> Throwable,
     private val onRemoteStateStored: (() -> Unit)? = null,
+    /**
+     * Invoked when the team's pull preferences are first adopted, before the new state is stored.
+     * The historical range may have changed, so pulls registered for the old range must go.
+     */
+    private val onPullPreferencesAdopted: (() -> Unit)? = null,
 ) : LocalSyncStateProvider {
 
     override fun getPersistedLocalSyncState(): LocalSyncState? =
@@ -132,6 +137,11 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
                 pullPreferences = previousState?.pullPreferences
                     ?: backendState.pullPreferences?.toHistoricalPullPreferences(),
             )
+
+            if (previousState?.pullPreferences == null && newState.pullPreferences != null) {
+                vitalLogger.info { "LocalSyncState: adopted pull preferences ${newState.pullPreferences}" }
+                onPullPreferencesAdopted?.invoke()
+            }
 
             setPersistedLocalSyncState(newState)
             onRemoteStateStored?.invoke()

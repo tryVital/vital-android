@@ -36,7 +36,7 @@ class LocalSyncStatePullPreferencesTest {
         val state = state(
             HistoricalPullPreferences(
                 historicalDaysToPull = 14,
-                backfillTypeOverrides = mapOf(BackfillType.HEARTRATE to 7),
+                backfillTypeOverrides = mapOf("heartrate" to 7),
             )
         )
 
@@ -49,7 +49,7 @@ class LocalSyncStatePullPreferencesTest {
         val state = state(
             HistoricalPullPreferences(
                 historicalDaysToPull = 90,
-                backfillTypeOverrides = mapOf(BackfillType.HEARTRATE to 365),
+                backfillTypeOverrides = mapOf("heartrate" to 365),
             )
         )
 
@@ -58,17 +58,20 @@ class LocalSyncStatePullPreferencesTest {
     }
 
     @Test
-    fun `Map backend slugs to backfill types, dropping unknown ones`() {
-        assertEquals(
-            HistoricalPullPreferences(
-                historicalDaysToPull = 14,
-                backfillTypeOverrides = mapOf(BackfillType.HEARTRATE to 7, BackfillType.HEARTRATE_VARIABILITY to 3),
-            ),
-            TeamDataPullPreferences(
-                historicalDaysToPull = 14,
-                backfillTypeOverrides = mapOf("heartrate" to 7, "heartrate_variability" to 3, "unknown_type" to 1),
-            ).toHistoricalPullPreferences(),
-        )
+    fun `Keep every backend slug, including ones this SDK version does not know`() {
+        val preferences = TeamDataPullPreferences(
+            historicalDaysToPull = 14,
+            backfillTypeOverrides = mapOf("heartrate_variability" to 3, "unknown_type" to 1),
+        ).toHistoricalPullPreferences()
+
+        assertEquals(mapOf("heartrate_variability" to 3L, "unknown_type" to 1L), preferences.backfillTypeOverrides)
+        assertEquals(3, preferences.historicalDaysToPull(BackfillType.HEARTRATE_VARIABILITY))
+        assertEquals(14, preferences.historicalDaysToPull(BackfillType.HEARTRATE))
+    }
+
+    @Test
+    fun `Zero days starts at the anchor`() {
+        assertEquals(0, daysBack(state(HistoricalPullPreferences(0)).historicalStartDate(VitalResource.Steps.remapped())))
     }
 
     private val adapter = Moshi.Builder()
@@ -78,7 +81,7 @@ class LocalSyncStatePullPreferencesTest {
 
     @Test
     fun `Round-trip pull preferences through persistence`() {
-        val state = state(HistoricalPullPreferences(14, mapOf(BackfillType.SLEEP to 21)))
+        val state = state(HistoricalPullPreferences(14, mapOf("sleep" to 21)))
         assertEquals(state, adapter.fromJson(adapter.toJson(state)))
     }
 

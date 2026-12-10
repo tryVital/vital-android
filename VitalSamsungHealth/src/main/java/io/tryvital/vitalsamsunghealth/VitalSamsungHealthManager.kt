@@ -142,6 +142,8 @@ class VitalSamsungHealthManager private constructor(
     init {
         vitalLogger.logI("VitalSamsungHealthManager initialized")
         _status.tryEmit(SyncStatus.Unknown)
+        // The historical range may have changed; pulls registered for the old one must go.
+        localSyncStateManager.onPullPreferencesAdopted = { historicalPullTracker.reset() }
 
         sharedPreferences.migrateChangeTimeSyncState()
 

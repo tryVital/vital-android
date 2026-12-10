@@ -8,13 +8,14 @@ import io.tryvital.vitalhealthcore.model.BackfillType
 import io.tryvital.vitalhealthcore.model.RemappedVitalResource
 import io.tryvital.vitalhealthcore.model.backfillType
 import io.tryvital.vitalhealthcore.model.backfillTypeOf
+import io.tryvital.vitalhealthcore.model.jsonName
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 /**
- * The most days of history the historical stage pulls, whatever is configured. Health Connect
- * cannot read further back than 30 days before the first permission grant without the history
- * permission. Pulling a longer history is not supported yet.
+ * The most days of history the historical stage pulls before its anchor, whatever is configured.
+ * Health Connect cannot read further back than 30 days before the first permission grant without
+ * the history permission. Pulling a longer history is not supported yet.
  */
 const val MAX_HISTORICAL_DAYS_TO_PULL = 30L
 
@@ -66,24 +67,21 @@ internal fun backgroundSyncFrequenciesByBackfillType(
  * How many days of history the historical stage pulls, as configured by the team.
  *
  * @param historicalDaysToPull The team's default.
- * @param backfillTypeOverrides Overrides of the default, per backfill type.
+ * @param backfillTypeOverrides Overrides of the default, per backend backfill type slug (e.g.
+ * `heartrate`). Kept as slugs, so that the preferences are kept whole: a type this SDK version
+ * does not know applies once a later version knows it, and persisted state never fails to decode
+ * over a [BackfillType] change.
  */
 @JsonClass(generateAdapter = true)
 data class HistoricalPullPreferences(
     val historicalDaysToPull: Long,
-    val backfillTypeOverrides: Map<BackfillType, Long> = emptyMap(),
+    val backfillTypeOverrides: Map<String, Long> = emptyMap(),
 ) {
     fun historicalDaysToPull(type: BackfillType): Long =
-        backfillTypeOverrides[type] ?: historicalDaysToPull
+        backfillTypeOverrides[type.jsonName] ?: historicalDaysToPull
 }
 
-/** Maps backend resource slugs to [BackfillType]s, dropping slugs this SDK version does not know. */
 internal fun TeamDataPullPreferences.toHistoricalPullPreferences() = HistoricalPullPreferences(
     historicalDaysToPull = historicalDaysToPull.toLong(),
-    backfillTypeOverrides = buildMap {
-        for ((slug, days) in backfillTypeOverrides) {
-            val type = backfillTypeOf(slug) ?: continue
-            put(type, days.toLong())
-        }
-    },
+    backfillTypeOverrides = backfillTypeOverrides.mapValues { it.value.toLong() },
 )
