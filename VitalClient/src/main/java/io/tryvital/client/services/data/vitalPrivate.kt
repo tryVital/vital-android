@@ -55,6 +55,13 @@ data class UserSDKSyncStateResponse(
      */
     @Json(name = "background_sync_frequency")
     internal val rawBackgroundSyncFrequency: Any? = null,
+    /**
+     * Raw `pull_preferences`: `{ historical_days_to_pull, backfill_type_overrides? }`.
+     * Decoded as an untyped JSON value, so that a malformed field never fails the whole decode.
+     * Use [pullPreferences] instead.
+     */
+    @Json(name = "pull_preferences")
+    internal val rawPullPreferences: Any? = null,
 ) {
     /**
      * Background sync frequency per backend resource slug (e.g. `heartrate`). Entries with
@@ -62,6 +69,10 @@ data class UserSDKSyncStateResponse(
      */
     val backgroundSyncFrequency: Map<String, BackgroundSyncFrequency>
         get() = decodeBackgroundSyncFrequency(rawBackgroundSyncFrequency)
+
+    /** The team's data pull preferences, or `null` when absent or malformed. */
+    val pullPreferences: TeamDataPullPreferences?
+        get() = decodeTeamDataPullPreferences(rawPullPreferences)
 
     override fun toString(): String = buildString {
         append("(status=${status.name}, perDeviceActivityTs=$perDeviceActivityTS, expiresIn=$expiresIn")
@@ -102,4 +113,44 @@ internal fun decodeBackgroundSyncFrequency(raw: Any?): Map<String, BackgroundSyn
             put(slug, frequency)
         }
     }
+}
+
+/**
+ * The team's data pull preferences for the SDK.
+ *
+ * @param historicalDaysToPull How many days of history the historical stage pulls.
+ * @param backfillTypeOverrides Per backend resource slug (e.g. `heartrate`), overriding
+ * [historicalDaysToPull].
+ */
+data class TeamDataPullPreferences(
+    val historicalDaysToPull: Int,
+    val backfillTypeOverrides: Map<String, Int> = emptyMap(),
+)
+
+/**
+ * Decodes `pull_preferences` leniently: `null` if it is not an object or has no valid
+ * `historical_days_to_pull`; overrides that are malformed are dropped.
+ */
+internal fun decodeTeamDataPullPreferences(raw: Any?): TeamDataPullPreferences? {
+    val map = raw as? Map<*, *> ?: return null
+    val historicalDaysToPull = map["historical_days_to_pull"].asWholeNumber() ?: return null
+    val overrides = (map["backfill_type_overrides"] as? Map<*, *>).orEmpty()
+
+    return TeamDataPullPreferences(
+        historicalDaysToPull = historicalDaysToPull,
+        backfillTypeOverrides = buildMap {
+            for ((key, value) in overrides) {
+                val slug = key as? String ?: continue
+                val days = (value as? Map<*, *>)?.get("historical_days_to_pull").asWholeNumber() ?: continue
+                put(slug, days)
+            }
+        },
+    )
+}
+
+/** Untyped JSON numbers decode as [Double]. */
+private fun Any?.asWholeNumber(): Int? {
+    val number = (this as? Number)?.toDouble() ?: return null
+    if (number % 1.0 != 0.0 || number < 0 || number > Int.MAX_VALUE) return null
+    return number.toInt()
 }

@@ -107,7 +107,7 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
             val now = Instant.now()
 
             val numberOfDaysToBackfill =
-                minOf(preferences.getInt(numberOfDaysToBackfillKey, 30).toLong(), 30)
+                minOf(preferences.getInt(numberOfDaysToBackfillKey, 30).toLong(), MAX_HISTORICAL_DAYS_TO_PULL)
             val proposedStart = now.minus(numberOfDaysToBackfill, ChronoUnit.DAYS)
             val backendState = vitalClient.vitalPrivateService.sdkSyncState(
                 VitalClient.checkUserId(),
@@ -128,6 +128,9 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
                 perDeviceActivityTS = backendState.perDeviceActivityTS,
                 expiresAt = now.plusSeconds(backendState.expiresIn),
                 backgroundSyncFrequencies = backgroundSyncFrequenciesByBackfillType(backendState.backgroundSyncFrequency),
+                // Kept once known, like iOS, so that the historical range does not move.
+                pullPreferences = previousState?.pullPreferences
+                    ?: backendState.pullPreferences?.toHistoricalPullPreferences(),
             )
 
             setPersistedLocalSyncState(newState)

@@ -2,12 +2,21 @@ package io.tryvital.vitalhealthcore.workers
 
 import com.squareup.moshi.JsonClass
 import io.tryvital.client.services.data.BackgroundSyncFrequency
+import io.tryvital.client.services.data.TeamDataPullPreferences
 import io.tryvital.client.services.data.UserSDKSyncStatus
 import io.tryvital.vitalhealthcore.model.BackfillType
 import io.tryvital.vitalhealthcore.model.RemappedVitalResource
+import io.tryvital.vitalhealthcore.model.backfillType
 import io.tryvital.vitalhealthcore.model.backfillTypeOf
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+
+/**
+ * The most days of history the historical stage pulls, whatever is configured. Health Connect
+ * cannot read further back than 30 days before the first permission grant without the history
+ * permission. Pulling a longer history is not supported yet.
+ */
+const val MAX_HISTORICAL_DAYS_TO_PULL = 30L
 
 @JsonClass(generateAdapter = true)
 data class LocalSyncState(
@@ -23,9 +32,21 @@ data class LocalSyncState(
      * A resource without an entry is not throttled.
      */
     val backgroundSyncFrequencies: Map<BackfillType, BackgroundSyncFrequency> = emptyMap(),
+    /**
+     * The team's data pull preferences, kept from the first sync state that has them, so that
+     * the historical range does not move once decided. `null` if the team has none.
+     */
+    val pullPreferences: HistoricalPullPreferences? = null,
 ) {
-    fun historicalStartDate(@Suppress("UNUSED_PARAMETER") resource: RemappedVitalResource): Instant {
-        return historicalStageAnchor.minus(defaultDaysToBackfill, ChronoUnit.DAYS)
+    /**
+     * The start of the historical stage of [resource]: the days configured for its backfill type,
+     * else the team's default, else the SDK's [defaultDaysToBackfill], before the anchor. Never
+     * more than [MAX_HISTORICAL_DAYS_TO_PULL] days.
+     */
+    fun historicalStartDate(resource: RemappedVitalResource): Instant {
+        val days = pullPreferences?.historicalDaysToPull(resource.wrapped.backfillType)
+            ?: defaultDaysToBackfill
+        return historicalStageAnchor.minus(days.coerceIn(0, MAX_HISTORICAL_DAYS_TO_PULL), ChronoUnit.DAYS)
     }
 }
 
@@ -40,3 +61,29 @@ internal fun backgroundSyncFrequenciesByBackfillType(
         put(type, frequency)
     }
 }
+
+/**
+ * How many days of history the historical stage pulls, as configured by the team.
+ *
+ * @param historicalDaysToPull The team's default.
+ * @param backfillTypeOverrides Overrides of the default, per backfill type.
+ */
+@JsonClass(generateAdapter = true)
+data class HistoricalPullPreferences(
+    val historicalDaysToPull: Long,
+    val backfillTypeOverrides: Map<BackfillType, Long> = emptyMap(),
+) {
+    fun historicalDaysToPull(type: BackfillType): Long =
+        backfillTypeOverrides[type] ?: historicalDaysToPull
+}
+
+/** Maps backend resource slugs to [BackfillType]s, dropping slugs this SDK version does not know. */
+internal fun TeamDataPullPreferences.toHistoricalPullPreferences() = HistoricalPullPreferences(
+    historicalDaysToPull = historicalDaysToPull.toLong(),
+    backfillTypeOverrides = buildMap {
+        for ((slug, days) in backfillTypeOverrides) {
+            val type = backfillTypeOf(slug) ?: continue
+            put(type, days.toLong())
+        }
+    },
+)
