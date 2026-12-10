@@ -42,7 +42,44 @@ class LocalSyncStateTest {
     }
 
     @Test
-    fun `Round-trip per-resource background sync frequencies`() {
+    fun `Decode frequencies persisted before they were kept as strings`() {
+        // The previous Map<BackfillType, BackgroundSyncFrequency> wrote the same JSON.
+        val json = """
+            {
+                "historicalStageAnchor": "2026-11-01T00:00:00Z",
+                "defaultDaysToBackfill": 30,
+                "perDeviceActivityTS": false,
+                "expiresAt": "2026-11-02T00:00:00Z",
+                "backgroundSyncFrequencies": {"heartrate": "hourly", "calories_active": "daily"}
+            }
+        """.trimIndent()
+
+        val state = adapter.fromJson(json)!!
+        assertEquals(BackgroundSyncFrequency.Hourly, state.backgroundSyncFrequency(BackfillType.HEARTRATE))
+        assertEquals(BackgroundSyncFrequency.Daily, state.backgroundSyncFrequency(BackfillType.CALORIES_ACTIVE))
+        assertEquals(null, state.backgroundSyncFrequency(BackfillType.STEPS))
+    }
+
+    @Test
+    fun `Decode frequencies this SDK version does not know, ignoring them`() {
+        // e.g. written by a newer SDK before an app downgrade.
+        val json = """
+            {
+                "historicalStageAnchor": "2026-11-01T00:00:00Z",
+                "defaultDaysToBackfill": 30,
+                "perDeviceActivityTS": false,
+                "expiresAt": "2026-11-02T00:00:00Z",
+                "backgroundSyncFrequencies": {"heartrate": "weekly", "future_type": "hourly", "steps": "daily"}
+            }
+        """.trimIndent()
+
+        val state = adapter.fromJson(json)!!
+        assertEquals(null, state.backgroundSyncFrequency(BackfillType.HEARTRATE))
+        assertEquals(BackgroundSyncFrequency.Daily, state.backgroundSyncFrequency(BackfillType.STEPS))
+    }
+
+    @Test
+    fun `Round-trip background sync frequencies`() {
         val state = LocalSyncState(
             status = UserSDKSyncStatus.Active,
             historicalStageAnchor = Instant.parse("2026-11-01T00:00:00Z"),
@@ -50,32 +87,26 @@ class LocalSyncStateTest {
             ingestionEnd = null,
             perDeviceActivityTS = false,
             expiresAt = Instant.parse("2026-11-02T00:00:00Z"),
-            backgroundSyncFrequencies = mapOf(
-                BackfillType.HEARTRATE to BackgroundSyncFrequency.Hourly,
-                BackfillType.CALORIES_ACTIVE to BackgroundSyncFrequency.Daily,
-            ),
+            backgroundSyncFrequencies = mapOf("heartrate" to "hourly", "calories_active" to "daily"),
         )
 
-        val json = adapter.toJson(state)
-        assertEquals(state, adapter.fromJson(json))
+        assertEquals(state, adapter.fromJson(adapter.toJson(state)))
     }
 
     @Test
-    fun `Map backend slugs to backfill types and drop unknown slugs`() {
-        assertEquals(
-            mapOf(
-                BackfillType.HEARTRATE to BackgroundSyncFrequency.Hourly,
-                BackfillType.CALORIES_ACTIVE to BackgroundSyncFrequency.Daily,
-                BackfillType.WORKOUTS to BackgroundSyncFrequency.Hourly,
-            ),
-            backgroundSyncFrequenciesByBackfillType(
-                mapOf(
-                    "heartrate" to BackgroundSyncFrequency.Hourly,
-                    "calories_active" to BackgroundSyncFrequency.Daily,
-                    "workouts" to BackgroundSyncFrequency.Hourly,
-                    "not_a_resource" to BackgroundSyncFrequency.Daily,
-                )
-            ),
-        )
+    fun `An active response replaces the ingestion start, including removing it`() {
+        val previous = Instant.parse("2026-10-01T00:00:00Z")
+        val reported = Instant.parse("2026-10-15T00:00:00Z")
+
+        assertEquals(reported, reconcileIngestionStart(UserSDKSyncStatus.Active, reported, previous))
+        assertEquals(null, reconcileIngestionStart(UserSDKSyncStatus.Active, null, previous))
+    }
+
+    @Test
+    fun `Paused and error responses keep the known ingestion start`() {
+        val previous = Instant.parse("2026-10-01T00:00:00Z")
+
+        assertEquals(previous, reconcileIngestionStart(UserSDKSyncStatus.Paused, null, previous))
+        assertEquals(previous, reconcileIngestionStart(UserSDKSyncStatus.Error, null, previous))
     }
 }

@@ -132,11 +132,11 @@ internal fun <Resource> resourcesDueForBackgroundSync(
 internal fun VitalHealthConnectManager.backgroundSyncResourceStates(
     resources: Collection<RemappedVitalResource>,
 ): Map<RemappedVitalResource, BackgroundSyncResourceState> {
-    val frequencies = localSyncStateManager.getPersistedLocalSyncState()?.backgroundSyncFrequencies.orEmpty()
+    val localSyncState = localSyncStateManager.getPersistedLocalSyncState()
 
     return resources.associateWith { resource ->
         BackgroundSyncResourceState(
-            frequency = frequencies[resource.wrapped.backfillType],
+            frequency = localSyncState?.backgroundSyncFrequency(resource.wrapped.backfillType),
             lastSyncedAt = sharedPreferences.getLong(resource.wrapped.lastSuccessfulSyncKey, -1)
                 .takeIf { it >= 0 }
                 ?.let(Instant::ofEpochMilli),

@@ -7,7 +7,6 @@ import io.tryvital.client.services.data.UserSDKSyncStatus
 import io.tryvital.vitalhealthcore.model.BackfillType
 import io.tryvital.vitalhealthcore.model.RemappedVitalResource
 import io.tryvital.vitalhealthcore.model.backfillType
-import io.tryvital.vitalhealthcore.model.backfillTypeOf
 import io.tryvital.vitalhealthcore.model.jsonName
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -31,16 +30,24 @@ data class LocalSyncState(
     val expiresAt: Instant,
     val reportingInterval: Long? = null,
     /**
-     * Background sync frequency configured through the Junction Management API, per resource.
-     * A resource without an entry is not throttled.
+     * Background sync frequency configured through the Junction Management API, as raw values
+     * (`hourly`, `daily`) per backend backfill type slug (e.g. `heartrate`). A resource without an
+     * entry is not throttled. Use [backgroundSyncFrequency].
+     *
+     * Kept as strings, so that persisted state never fails to decode over a [BackfillType] or
+     * [BackgroundSyncFrequency] this SDK version does not know, e.g. after an app downgrade.
      */
-    val backgroundSyncFrequencies: Map<BackfillType, BackgroundSyncFrequency> = emptyMap(),
+    val backgroundSyncFrequencies: Map<String, String> = emptyMap(),
     /**
      * The team's data pull preferences, kept from the first sync state that has them, so that
      * the historical range does not move once decided. `null` if the team has none.
      */
     val pullPreferences: HistoricalPullPreferences? = null,
 ) {
+    /** The background sync frequency configured for [type]; `null` if it is not throttled. */
+    fun backgroundSyncFrequency(type: BackfillType): BackgroundSyncFrequency? =
+        backgroundSyncFrequencies[type.jsonName]?.let(BackgroundSyncFrequency::fromRawValue)
+
     /**
      * The start of the historical stage of [resource]: the days configured for its backfill type,
      * else the team's default, else the SDK's [defaultDaysToBackfill], before the anchor. Never
@@ -55,18 +62,6 @@ data class LocalSyncState(
         val start = historicalStageAnchor.minus(days.coerceIn(0, MAX_HISTORICAL_DAYS_TO_PULL), ChronoUnit.DAYS)
         val floor = ingestionStart?.let { minOf(it, historicalStageAnchor) } ?: return start
         return maxOf(start, floor)
-    }
-}
-
-/**
- * Maps backend resource slugs to [BackfillType]s, dropping slugs this SDK version does not know.
- */
-internal fun backgroundSyncFrequenciesByBackfillType(
-    frequencies: Map<String, BackgroundSyncFrequency>,
-): Map<BackfillType, BackgroundSyncFrequency> = buildMap {
-    for ((slug, frequency) in frequencies) {
-        val type = backfillTypeOf(slug) ?: continue
-        put(type, frequency)
     }
 }
 
@@ -94,3 +89,16 @@ internal fun TeamDataPullPreferences.toHistoricalPullPreferences() = HistoricalP
     historicalDaysToPull = historicalDaysToPull?.toLong(),
     backfillTypeOverrides = backfillTypeOverrides.mapValues { it.value.toLong() },
 )
+
+/**
+ * Only an active sync state response carries the ingestion bounds, so there an absent ingestion
+ * start means it was removed. Paused and error responses keep the known one.
+ */
+internal fun reconcileIngestionStart(
+    status: UserSDKSyncStatus,
+    reported: Instant?,
+    previous: Instant?,
+): Instant? = when (status) {
+    UserSDKSyncStatus.Active -> reported
+    UserSDKSyncStatus.Paused, UserSDKSyncStatus.Error -> reported ?: previous
+}
