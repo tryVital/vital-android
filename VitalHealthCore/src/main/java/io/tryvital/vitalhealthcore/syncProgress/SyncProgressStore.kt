@@ -90,6 +90,7 @@ class SyncProgressStore private constructor(
     }
 
     fun clear() = lock.withLock {
+        pendingBackgroundDelivery.set(null)
         isLoaded = true
         state.value = SyncProgress()
         storage.set(null, gistKey)
@@ -141,6 +142,45 @@ class SyncProgressStore private constructor(
                 if (res.systemEvents.size > 25) res.systemEvents.removeAt(0)
                 res.systemEvents += SyncProgress.Event(now, eventType)
             }
+        }
+    }
+
+    /**
+     * Replaces the background sync registration of every resource. Resources without an entry are
+     * no longer registered.
+     *
+     * A registration that has not changed keeps its `updatedAt`, and does not count as a change.
+     * Recorded asynchronously like [recordSystem]; the latest call wins.
+     */
+    fun recordBackgroundDelivery(deliveries: Map<BackfillType, SyncProgress.BackgroundDelivery>) {
+        pendingBackgroundDelivery.set(deliveries)
+        scope.launch {
+            val latest = pendingBackgroundDelivery.getAndSet(null) ?: return@launch
+            applyBackgroundDelivery(latest)
+        }
+    }
+
+    private val pendingBackgroundDelivery = AtomicReference<Map<BackfillType, SyncProgress.BackgroundDelivery>?>(null)
+
+    private fun applyBackgroundDelivery(deliveries: Map<BackfillType, SyncProgress.BackgroundDelivery>) {
+        lock.withLock {
+            ensureLoaded()
+            val snapshot = state.value.copy()
+            var changed = false
+
+            for (type in snapshot.backfillTypes.keys + deliveries.keys) {
+                val current = snapshot.backfillTypes[type]?.backgroundDelivery
+                val new = deliveries[type]
+                if (current?.appliedFrequency == new?.appliedFrequency && (current == null) == (new == null)) {
+                    continue
+                }
+                snapshot.backfillTypes.getOrPut(type) { SyncProgress.Resource() }.backgroundDelivery = new
+                changed = true
+            }
+
+            if (!changed) return
+            state.value = snapshot
+            hasChanges = true
         }
     }
 

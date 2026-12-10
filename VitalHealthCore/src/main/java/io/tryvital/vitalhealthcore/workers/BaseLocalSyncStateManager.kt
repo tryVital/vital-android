@@ -30,6 +30,7 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
     private val statusMapper: (ConnectionPolicy, UserSDKSyncStatus?) -> ConnectionStatus,
     private val connectionPausedFactory: () -> Throwable,
     private val connectionDestroyedFactory: () -> Throwable,
+    private val onRemoteStateStored: (() -> Unit)? = null,
 ) : LocalSyncStateProvider {
 
     override fun getPersistedLocalSyncState(): LocalSyncState? =
@@ -126,9 +127,11 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
                 ingestionEnd = backendState.requestEndDate,
                 perDeviceActivityTS = backendState.perDeviceActivityTS,
                 expiresAt = now.plusSeconds(backendState.expiresIn),
+                backgroundSyncFrequencies = backgroundSyncFrequenciesByBackfillType(backendState.backgroundSyncFrequency),
             )
 
             setPersistedLocalSyncState(newState)
+            onRemoteStateStored?.invoke()
 
             vitalLogger.info { "LocalSyncState: updated; $newState" }
 

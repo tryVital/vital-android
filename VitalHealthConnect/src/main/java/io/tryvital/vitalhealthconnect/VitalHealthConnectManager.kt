@@ -149,6 +149,7 @@ class VitalHealthConnectManager private constructor(
     init {
         vitalLogger.logI("VitalHealthConnectManager initialized")
         _status.tryEmit(SyncStatus.Unknown)
+        localSyncStateManager.onRemoteStateStored = { refreshBackgroundSyncProgress() }
 
         taskScope.launch(Dispatchers.Main.immediate) {
             processLifecycleObserver = processLifecycleObserver(this@VitalHealthConnectManager)
@@ -210,6 +211,7 @@ class VitalHealthConnectManager private constructor(
             editor.remove(UnSecurePrefKeys.syncStateKey(resource))
             editor.remove(UnSecurePrefKeys.monitoringTypesKey(resource))
             editor.remove(resource.dailyLaneWatermarkKey)
+            editor.remove(resource.lastSuccessfulSyncKey)
         }
         editor.apply()
         historicalPullTracker.reset()
@@ -258,6 +260,11 @@ class VitalHealthConnectManager private constructor(
                 resources.forEach { putBoolean(UnSecurePrefKeys.writeResourceGrant(it), hasGranted) }
             }
             apply()
+        }
+
+        // Sync progress records the background sync frequency of each granted resource.
+        if (upToDateGrantedResources != lastKnownGrantedResources) {
+            refreshBackgroundSyncProgress()
         }
 
         return Triple(upToDateGrantedResources, upToDateGrantedResources - lastKnownGrantedResources, currentGrants)
@@ -454,12 +461,15 @@ class VitalHealthConnectManager private constructor(
      * If the last sync occurs recently within the [AUTO_SYNC_THROTTLE] threshold, the sync is
      * skipped.
      *
+     * @param onlyDueResources Sync only the resources due per their configured background sync
+     * frequency (see [resourcesDueForBackgroundSync]). Set only for exact-alarm-triggered syncs.
      * @param beforeEnqueue Block to invoke before enqueuing the work. Will not be invoke if we
      * are not going to spawn a sync worker, e.g., due to [pauseSynchronization].
      */
     internal fun launchAutoSyncWorker(
         startForeground: Boolean,
         systemEventType: SyncProgress.SystemEventType? = null,
+        onlyDueResources: Boolean = false,
         beforeEnqueue: () -> Unit
     ): Boolean {
         check(Looper.getMainLooper().isCurrentThread)
@@ -496,11 +506,28 @@ class VitalHealthConnectManager private constructor(
         // e.g. (Activity | ActiveEnergyBurned | BasalEnergyBurned) => Activity
         val remappedCandidates = candidates.mapTo(mutableSetOf()) { it.remapped() }
 
-        if (systemEventType != null) {
-            syncProgressStore.recordSystem(remappedCandidates, systemEventType)
+        val resourcesToSync = if (onlyDueResources) {
+            resourcesDueForBackgroundSync(backgroundSyncResourceStates(remappedCandidates), Instant.now())
+        } else {
+            remappedCandidates
         }
 
-        startSyncWorker(remappedCandidates, startForeground, emptyList(), beforeEnqueue)
+        if (resourcesToSync.isEmpty()) {
+            VitalLogger.getOrCreate().info { "BgSync: skipped; no resource is due" }
+            return false
+        }
+
+        if (resourcesToSync.size < remappedCandidates.size) {
+            VitalLogger.getOrCreate().info {
+                "BgSync: not due: ${remappedCandidates - resourcesToSync}"
+            }
+        }
+
+        if (systemEventType != null) {
+            syncProgressStore.recordSystem(resourcesToSync, systemEventType)
+        }
+
+        startSyncWorker(resourcesToSync, startForeground, emptyList(), beforeEnqueue)
         return true
     }
 

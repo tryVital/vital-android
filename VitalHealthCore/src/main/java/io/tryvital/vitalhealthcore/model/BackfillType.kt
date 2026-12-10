@@ -53,6 +53,17 @@ enum class BackfillType {
     @Json(name = "heart_rate_recovery_one_minute") HEART_RATE_RECOVERY_ONE_MINUTE,
 }
 
+/** The backend name of this backfill type, e.g. `heartrate`. */
+internal val BackfillType.jsonName: String
+    get() = BackfillType::class.java.getField(name).getAnnotation(Json::class.java)?.name ?: name.lowercase()
+
+private val backfillTypesByJsonName: Map<String, BackfillType> by lazy {
+    BackfillType.values().associateBy { it.jsonName }
+}
+
+/** The [BackfillType] with the given backend name, or `null` if it is unknown. */
+internal fun backfillTypeOf(jsonName: String): BackfillType? = backfillTypesByJsonName[jsonName]
+
 val VitalResource.backfillType get() = when (this) {
     VitalResource.ActiveEnergyBurned -> BackfillType.CALORIES_ACTIVE
     VitalResource.Activity -> BackfillType.ACTIVITY
