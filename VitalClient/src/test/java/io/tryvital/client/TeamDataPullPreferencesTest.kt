@@ -22,6 +22,15 @@ class TeamDataPullPreferencesTest {
     }
 
     @Test
+    fun `Decode the ingestion start`() {
+        val response = adapter.fromJson(
+            """{"status":"active","request_start_date":null,"request_end_date":null,"ingestion_start":"2026-11-01T00:00:00Z"}"""
+        )!!
+        assertEquals(Instant.parse("2026-11-01T00:00:00Z"), response.ingestionStart)
+        assertNull(adapter.fromJson("""{"status":"active","request_start_date":null,"request_end_date":null}""")!!.ingestionStart)
+    }
+
+    @Test
     fun `Decode pull preferences with overrides`() {
         assertEquals(
             TeamDataPullPreferences(

@@ -25,6 +25,8 @@ data class LocalSyncState(
     val historicalStageAnchor: Instant,
     val defaultDaysToBackfill: Long,
     val ingestionEnd: Instant?,
+    /** The start of the connection's ingestion bounds; the historical stage never starts earlier. */
+    val ingestionStart: Instant? = null,
     val perDeviceActivityTS: Boolean,
     val expiresAt: Instant,
     val reportingInterval: Long? = null,
@@ -42,12 +44,17 @@ data class LocalSyncState(
     /**
      * The start of the historical stage of [resource]: the days configured for its backfill type,
      * else the team's default, else the SDK's [defaultDaysToBackfill], before the anchor. Never
-     * more than [MAX_HISTORICAL_DAYS_TO_PULL] days.
+     * more than [MAX_HISTORICAL_DAYS_TO_PULL] days, and never before [ingestionStart].
+     *
+     * An ingestion start after the anchor (i.e., in the future at the first sync) floors the start
+     * at the anchor instead, so that the historical range is never inverted.
      */
     fun historicalStartDate(resource: RemappedVitalResource): Instant {
         val days = pullPreferences?.historicalDaysToPull(resource.wrapped.backfillType)
             ?: defaultDaysToBackfill
-        return historicalStageAnchor.minus(days.coerceIn(0, MAX_HISTORICAL_DAYS_TO_PULL), ChronoUnit.DAYS)
+        val start = historicalStageAnchor.minus(days.coerceIn(0, MAX_HISTORICAL_DAYS_TO_PULL), ChronoUnit.DAYS)
+        val floor = ingestionStart?.let { minOf(it, historicalStageAnchor) } ?: return start
+        return maxOf(start, floor)
     }
 }
 

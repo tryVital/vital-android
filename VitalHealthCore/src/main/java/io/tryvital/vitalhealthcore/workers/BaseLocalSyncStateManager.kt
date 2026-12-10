@@ -127,7 +127,12 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
 
             val newState = LocalSyncState(
                 status = backendState.status,
-                historicalStageAnchor = backendState.requestStartDate ?: previousState?.historicalStageAnchor ?: now,
+                // Fixed at the first sync state, like iOS. `request_start_date` is not an anchor: it
+                // is the proposed start, already `numberOfDaysToBackfill` days back, moved to the
+                // ingestion start if later. Anchoring on it pulled up to twice the days, and from
+                // before the ingestion start.
+                historicalStageAnchor = previousState?.historicalStageAnchor ?: now,
+                ingestionStart = backendState.ingestionStart ?: previousState?.ingestionStart,
                 defaultDaysToBackfill = previousState?.defaultDaysToBackfill ?: numberOfDaysToBackfill,
                 ingestionEnd = backendState.requestEndDate,
                 perDeviceActivityTS = backendState.perDeviceActivityTS,

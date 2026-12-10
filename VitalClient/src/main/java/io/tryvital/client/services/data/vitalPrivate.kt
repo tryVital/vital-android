@@ -44,6 +44,9 @@ data class UserSDKSyncStateResponse(
     val requestStartDate: Instant?,
     @Json(name = "request_end_date")
     val requestEndDate: Instant?,
+    /** The start of the connection's ingestion bounds, if it has one. */
+    @Json(name = "ingestion_start")
+    val ingestionStart: Instant? = null,
     @Json(name = "per_device_activity_ts")
     val perDeviceActivityTS: Boolean = false,
     @Json(name = "expires_in")

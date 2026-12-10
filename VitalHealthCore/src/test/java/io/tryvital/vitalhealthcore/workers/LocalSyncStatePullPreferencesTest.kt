@@ -15,10 +15,15 @@ import java.time.temporal.ChronoUnit
 class LocalSyncStatePullPreferencesTest {
     private val anchor = Instant.parse("2026-12-01T00:00:00Z")
 
-    private fun state(pullPreferences: HistoricalPullPreferences? = null, defaultDaysToBackfill: Long = 30) = LocalSyncState(
+    private fun state(
+        pullPreferences: HistoricalPullPreferences? = null,
+        defaultDaysToBackfill: Long = 30,
+        ingestionStart: Instant? = null,
+    ) = LocalSyncState(
         historicalStageAnchor = anchor,
         defaultDaysToBackfill = defaultDaysToBackfill,
         ingestionEnd = null,
+        ingestionStart = ingestionStart,
         perDeviceActivityTS = false,
         expiresAt = anchor,
         pullPreferences = pullPreferences,
@@ -78,6 +83,20 @@ class LocalSyncStatePullPreferencesTest {
 
         assertEquals(7, daysBack(state.historicalStartDate(VitalResource.HeartRate.remapped())))
         assertEquals(20, daysBack(state.historicalStartDate(VitalResource.Steps.remapped())))
+    }
+
+    @Test
+    fun `Never start before the ingestion start`() {
+        val tenDaysBack = anchor.minus(10, ChronoUnit.DAYS)
+        assertEquals(10, daysBack(state(ingestionStart = tenDaysBack).historicalStartDate(VitalResource.Steps.remapped())))
+        // An earlier ingestion start does not widen the range.
+        assertEquals(30, daysBack(state(ingestionStart = anchor.minus(90, ChronoUnit.DAYS)).historicalStartDate(VitalResource.Steps.remapped())))
+    }
+
+    @Test
+    fun `An ingestion start after the anchor floors the start at the anchor`() {
+        val state = state(ingestionStart = anchor.plus(5, ChronoUnit.DAYS))
+        assertEquals(anchor, state.historicalStartDate(VitalResource.Steps.remapped()))
     }
 
     @Test
