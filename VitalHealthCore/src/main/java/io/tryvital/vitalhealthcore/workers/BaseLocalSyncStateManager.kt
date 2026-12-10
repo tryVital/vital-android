@@ -31,6 +31,11 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
     private val connectionPausedFactory: () -> Throwable,
     private val connectionDestroyedFactory: () -> Throwable,
     private val onRemoteStateStored: (() -> Unit)? = null,
+    /**
+     * Invoked when the team's pull preferences are first adopted, before the new state is stored.
+     * The historical range may have changed, so pulls registered for the old range must go.
+     */
+    private val onPullPreferencesAdopted: (() -> Unit)? = null,
 ) : LocalSyncStateProvider {
 
     override fun getPersistedLocalSyncState(): LocalSyncState? =
@@ -107,7 +112,7 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
             val now = Instant.now()
 
             val numberOfDaysToBackfill =
-                minOf(preferences.getInt(numberOfDaysToBackfillKey, 30).toLong(), 30)
+                minOf(preferences.getInt(numberOfDaysToBackfillKey, 30).toLong(), MAX_HISTORICAL_DAYS_TO_PULL)
             val proposedStart = now.minus(numberOfDaysToBackfill, ChronoUnit.DAYS)
             val backendState = vitalClient.vitalPrivateService.sdkSyncState(
                 VitalClient.checkUserId(),
@@ -122,13 +127,26 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
 
             val newState = LocalSyncState(
                 status = backendState.status,
-                historicalStageAnchor = backendState.requestStartDate ?: previousState?.historicalStageAnchor ?: now,
+                // Fixed at the first sync state, like iOS. `request_start_date` is not an anchor: it
+                // is the proposed start, already `numberOfDaysToBackfill` days back, moved to the
+                // ingestion start if later. Anchoring on it pulled up to twice the days, and from
+                // before the ingestion start.
+                historicalStageAnchor = previousState?.historicalStageAnchor ?: now,
+                ingestionStart = backendState.ingestionStart ?: previousState?.ingestionStart,
                 defaultDaysToBackfill = previousState?.defaultDaysToBackfill ?: numberOfDaysToBackfill,
                 ingestionEnd = backendState.requestEndDate,
                 perDeviceActivityTS = backendState.perDeviceActivityTS,
                 expiresAt = now.plusSeconds(backendState.expiresIn),
                 backgroundSyncFrequencies = backgroundSyncFrequenciesByBackfillType(backendState.backgroundSyncFrequency),
+                // Kept once known, like iOS, so that the historical range does not move.
+                pullPreferences = previousState?.pullPreferences
+                    ?: backendState.pullPreferences?.toHistoricalPullPreferences(),
             )
+
+            if (previousState?.pullPreferences == null && newState.pullPreferences != null) {
+                vitalLogger.info { "LocalSyncState: adopted pull preferences ${newState.pullPreferences}" }
+                onPullPreferencesAdopted?.invoke()
+            }
 
             setPersistedLocalSyncState(newState)
             onRemoteStateStored?.invoke()

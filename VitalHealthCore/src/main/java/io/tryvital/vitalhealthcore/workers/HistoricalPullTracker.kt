@@ -103,8 +103,8 @@ class HistoricalPullTracker(
      * Load the pull of [type], or start a new one. Registers it with the backend if needed.
      *
      * The stored pull and its frozen range are reused while the proposed [rangeStart] stays within
-     * the stored range. The proposed start can drift forward day by day (it is derived from the
-     * sync state anchor, which moves for users with ingestion bounds), and backward by a few hours
+     * the stored range. The proposed start can drift forward (e.g. an ingestion start set later, or
+     * the anchor of SDK versions before it was fixed at the first sync state), and backward by a few hours
      * when the device time zone changes; neither may discard the pull's failure count, skipped
      * windows or pending close. A start a day or more before the stored range, or past its end,
      * means the history domain was reset (e.g. the team now backfills more days): the old pull and

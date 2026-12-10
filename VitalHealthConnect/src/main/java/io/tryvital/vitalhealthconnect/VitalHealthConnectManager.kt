@@ -150,6 +150,8 @@ class VitalHealthConnectManager private constructor(
         vitalLogger.logI("VitalHealthConnectManager initialized")
         _status.tryEmit(SyncStatus.Unknown)
         localSyncStateManager.onRemoteStateStored = { refreshBackgroundSyncProgress() }
+        // The historical range may have changed; pulls registered for the old one must go.
+        localSyncStateManager.onPullPreferencesAdopted = { historicalPullTracker.reset() }
 
         taskScope.launch(Dispatchers.Main.immediate) {
             processLifecycleObserver = processLifecycleObserver(this@VitalHealthConnectManager)
