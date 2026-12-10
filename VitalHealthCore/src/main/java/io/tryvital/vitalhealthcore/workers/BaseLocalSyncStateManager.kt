@@ -132,12 +132,12 @@ class BaseLocalSyncStateManager<ConnectionStatus>(
                 // ingestion start if later. Anchoring on it pulled up to twice the days, and from
                 // before the ingestion start.
                 historicalStageAnchor = previousState?.historicalStageAnchor ?: now,
-                ingestionStart = backendState.ingestionStart ?: previousState?.ingestionStart,
+                ingestionStart = reconcileIngestionStart(backendState.status, backendState.ingestionStart, previousState?.ingestionStart),
                 defaultDaysToBackfill = previousState?.defaultDaysToBackfill ?: numberOfDaysToBackfill,
                 ingestionEnd = backendState.requestEndDate,
                 perDeviceActivityTS = backendState.perDeviceActivityTS,
                 expiresAt = now.plusSeconds(backendState.expiresIn),
-                backgroundSyncFrequencies = backgroundSyncFrequenciesByBackfillType(backendState.backgroundSyncFrequency),
+                backgroundSyncFrequencies = backendState.backgroundSyncFrequency.mapValues { it.value.rawValue },
                 // Kept once known, like iOS, so that the historical range does not move.
                 pullPreferences = previousState?.pullPreferences
                     ?: backendState.pullPreferences?.toHistoricalPullPreferences(),

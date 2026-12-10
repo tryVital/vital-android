@@ -24,16 +24,12 @@ enum class UserSDKSyncStatus {
 }
 
 @JsonClass(generateAdapter = false)
-enum class BackgroundSyncFrequency {
-    @Json(name = "hourly") Hourly,
-    @Json(name = "daily") Daily;
+enum class BackgroundSyncFrequency(val rawValue: String) {
+    @Json(name = "hourly") Hourly("hourly"),
+    @Json(name = "daily") Daily("daily");
 
     companion object {
-        fun fromRawValue(value: String?): BackgroundSyncFrequency? = when (value) {
-            "hourly" -> Hourly
-            "daily" -> Daily
-            else -> null
-        }
+        fun fromRawValue(value: String?): BackgroundSyncFrequency? = values().firstOrNull { it.rawValue == value }
     }
 }
 
