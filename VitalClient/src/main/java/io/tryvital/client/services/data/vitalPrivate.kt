@@ -118,22 +118,24 @@ internal fun decodeBackgroundSyncFrequency(raw: Any?): Map<String, BackgroundSyn
 /**
  * The team's data pull preferences for the SDK.
  *
- * @param historicalDaysToPull How many days of history the historical stage pulls.
+ * @param historicalDaysToPull How many days of history the historical stage pulls; `null` if the
+ * team has not chosen, in which case the app's own setting applies.
  * @param backfillTypeOverrides Per backend resource slug (e.g. `heartrate`), overriding
  * [historicalDaysToPull].
  */
 data class TeamDataPullPreferences(
-    val historicalDaysToPull: Int,
+    val historicalDaysToPull: Int?,
     val backfillTypeOverrides: Map<String, Int> = emptyMap(),
 )
 
 /**
- * Decodes `pull_preferences` leniently: `null` if it is not an object or has no valid
- * `historical_days_to_pull`; overrides that are malformed are dropped.
+ * Decodes `pull_preferences` leniently: `null` if it is not an object. A missing or malformed
+ * `historical_days_to_pull` decodes as `null` (no team default), and malformed overrides are
+ * dropped.
  */
 internal fun decodeTeamDataPullPreferences(raw: Any?): TeamDataPullPreferences? {
     val map = raw as? Map<*, *> ?: return null
-    val historicalDaysToPull = map["historical_days_to_pull"].asWholeNumber() ?: return null
+    val historicalDaysToPull = map["historical_days_to_pull"].asWholeNumber()
     val overrides = (map["backfill_type_overrides"] as? Map<*, *>).orEmpty()
 
     return TeamDataPullPreferences(

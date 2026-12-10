@@ -46,10 +46,19 @@ class TeamDataPullPreferencesTest {
         assertNull(decode(null))
         assertNull(decode("null"))
         assertNull(decode("[]"))
-        assertNull(decode("{}"))
-        assertNull(decode("""{"historical_days_to_pull":"14"}"""))
-        assertNull(decode("""{"historical_days_to_pull":1.5}"""))
-        assertNull(decode("""{"historical_days_to_pull":-1}"""))
+    }
+
+    @Test
+    fun `A missing or malformed team default decodes as unset, keeping the overrides`() {
+        assertEquals(TeamDataPullPreferences(historicalDaysToPull = null), decode("{}"))
+        assertEquals(TeamDataPullPreferences(historicalDaysToPull = null), decode("""{"historical_days_to_pull":null}"""))
+        assertEquals(TeamDataPullPreferences(historicalDaysToPull = null), decode("""{"historical_days_to_pull":"14"}"""))
+        assertEquals(TeamDataPullPreferences(historicalDaysToPull = null), decode("""{"historical_days_to_pull":1.5}"""))
+        assertEquals(TeamDataPullPreferences(historicalDaysToPull = null), decode("""{"historical_days_to_pull":-1}"""))
+        assertEquals(
+            TeamDataPullPreferences(historicalDaysToPull = null, backfillTypeOverrides = mapOf("heartrate" to 7)),
+            decode("""{"backfill_type_overrides":{"heartrate":{"historical_days_to_pull":7}}}"""),
+        )
     }
 
     @Test

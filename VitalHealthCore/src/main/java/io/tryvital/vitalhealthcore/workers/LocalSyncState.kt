@@ -66,7 +66,8 @@ internal fun backgroundSyncFrequenciesByBackfillType(
 /**
  * How many days of history the historical stage pulls, as configured by the team.
  *
- * @param historicalDaysToPull The team's default.
+ * @param historicalDaysToPull The team's default; `null` if the team has not chosen, in which
+ * case the app's own setting applies.
  * @param backfillTypeOverrides Overrides of the default, per backend backfill type slug (e.g.
  * `heartrate`). Kept as slugs, so that the preferences are kept whole: a type this SDK version
  * does not know applies once a later version knows it, and persisted state never fails to decode
@@ -74,14 +75,15 @@ internal fun backgroundSyncFrequenciesByBackfillType(
  */
 @JsonClass(generateAdapter = true)
 data class HistoricalPullPreferences(
-    val historicalDaysToPull: Long,
+    val historicalDaysToPull: Long? = null,
     val backfillTypeOverrides: Map<String, Long> = emptyMap(),
 ) {
-    fun historicalDaysToPull(type: BackfillType): Long =
+    /** The days configured for [type], else the team default; `null` if neither is set. */
+    fun historicalDaysToPull(type: BackfillType): Long? =
         backfillTypeOverrides[type.jsonName] ?: historicalDaysToPull
 }
 
 internal fun TeamDataPullPreferences.toHistoricalPullPreferences() = HistoricalPullPreferences(
-    historicalDaysToPull = historicalDaysToPull.toLong(),
+    historicalDaysToPull = historicalDaysToPull?.toLong(),
     backfillTypeOverrides = backfillTypeOverrides.mapValues { it.value.toLong() },
 )

@@ -65,8 +65,19 @@ class LocalSyncStatePullPreferencesTest {
         ).toHistoricalPullPreferences()
 
         assertEquals(mapOf("heartrate_variability" to 3L, "unknown_type" to 1L), preferences.backfillTypeOverrides)
-        assertEquals(3, preferences.historicalDaysToPull(BackfillType.HEARTRATE_VARIABILITY))
-        assertEquals(14, preferences.historicalDaysToPull(BackfillType.HEARTRATE))
+        assertEquals(3L, preferences.historicalDaysToPull(BackfillType.HEARTRATE_VARIABILITY))
+        assertEquals(14L, preferences.historicalDaysToPull(BackfillType.HEARTRATE))
+    }
+
+    @Test
+    fun `Without a team default, pull the override, else the SDK default`() {
+        val state = state(
+            HistoricalPullPreferences(historicalDaysToPull = null, backfillTypeOverrides = mapOf("heartrate" to 7)),
+            defaultDaysToBackfill = 20,
+        )
+
+        assertEquals(7, daysBack(state.historicalStartDate(VitalResource.HeartRate.remapped())))
+        assertEquals(20, daysBack(state.historicalStartDate(VitalResource.Steps.remapped())))
     }
 
     @Test
